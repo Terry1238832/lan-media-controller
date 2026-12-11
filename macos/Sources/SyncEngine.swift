@@ -48,6 +48,7 @@ final class SyncEngine: ObservableObject {
     private var httpListener: NWListener?
     private var heartbeatTimer: Timer?
     private var uiTickerTimer: Timer?
+    private var foregroundUIActive = true
     private var tickCounter = 0
 
     private var peersById: [String: DeviceRecord] = [:]
@@ -103,7 +104,15 @@ final class SyncEngine: ObservableObject {
             }
         }
 
+        setForegroundUIActive(foregroundUIActive)
+    }
+
+    func setForegroundUIActive(_ active: Bool) {
+        foregroundUIActive = active
         uiTickerTimer?.invalidate()
+        uiTickerTimer = nil
+        guard started, active else { return }
+        uiTick = nowMillis()
         uiTickerTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.uiTick = nowMillis()

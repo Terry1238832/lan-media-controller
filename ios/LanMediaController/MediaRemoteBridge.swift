@@ -513,6 +513,7 @@ final class MediaRemoteBridge: ObservableObject {
     private var httpListener: NWListener?
     private var heartbeatTimer: Timer?
     private var uiTimer: Timer?
+    private var foregroundUIActive = true
     private var tickCounter = 0
 
     private var peersById: [String: IOSDeviceRecord] = [:]
@@ -565,7 +566,16 @@ final class MediaRemoteBridge: ObservableObject {
             Task { @MainActor [weak self] in self?.onHeartbeat() }
         }
 
+        setForegroundUIActive(foregroundUIActive)
+    }
+
+    func setForegroundUIActive(_ active: Bool) {
+        foregroundUIActive = active
         uiTimer?.invalidate()
+        uiTimer = nil
+        guard started, active else { return }
+        uiTick = iosNowMillis()
+        mediaController.pollAndEmit()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -671,6 +681,7 @@ final class MediaRemoteBridge: ObservableObject {
 
     private func onHeartbeat() {
         tickCounter += 1
+        if !foregroundUIActive { mediaController.pollAndEmit() }
         if tickCounter % 12 == 0 { refreshNetworkInfo() }
         pruneStalePeers()
         syncAllKnownPeers()

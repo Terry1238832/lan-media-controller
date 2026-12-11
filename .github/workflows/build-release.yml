@@ -203,28 +203,33 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v3.1.0-alpha.1
+      - name: Create or update Pre-release v3.2.0-alpha.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v3.1.0-alpha.1"
+          TAG="v3.2.0-alpha.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.1.0-alpha.1（定稿光学留白 UI + 全新液态玻璃表盘图标）
+          ## 四端局域网媒体控制器 v3.2.0-alpha.1（工业控制台质感重构 + 前台专属动效 / 后台零加载）
 
-          - **全新「定稿光学留白」小清新界面（参考 dinggao.design 设计规范）**：
-            - 彻底告别深色 AI 紫蓝渐变，全四端（Windows / macOS / Android / iOS）统一采用纯白 `#FFFFFF` / 瓷白 `#F7F9FC` 舞台 + 克制单强调色（冰蓝到钴蓝 `#1677FF`）+ 极简黑白主操作；
-            - **精密游标刻度进度条**：参照实体游标卡尺与调音台推子，41 根高密度刻度逢 5 加长加亮、两端平滑渐隐，已播放区域钴蓝点亮，搭配折射感液态玻璃圆形推钮与等宽不抖动时间戳；
-            - **两层克制立体阴影**：静息柔和中性环境影，正在播放时切换冷色冰蓝透射影与细腻边框聚焦；
-          - **全新四端应用图标（`.ico` / `.icns` / Android `mipmap` / iOS `1024px`）**：
-            - 苹果超椭圆瓷白底盘 + 36 格精密声学表盘刻度（右上角钴蓝发射弧）+ 中央液态玻璃钴蓝播放透镜；
-          - **完整保留 v3.0 LocalSend 极简直连逻辑与开机静默自启**。
+          - **去 AI 表单感 · 精工硬件控制台架构重构**：
+            - 彻底移除顶部占屏表单大卡片与多余标签套娃，改为 44px 极简顶部控制条（瓷白表盘徽标 + 本机名/Wi-Fi + 圆形扫描雷达钮 + 折叠设置抽屉），把 85% 画面留给播放器本身；
+            - 全四端彻底移除按钮 Emoji，全部改用自绘 1.5px 几何矢量路径与精工倒角表面（顶部 1px 内高光倒角 + 两层克制接触/冷色透射阴影 + 物理按压回弹）；
+            - 歌曲信息拆分为清晰大号主标题 + 柔和副标题，卡片顶部收敛为单行瑞士排版元信息；
+          - **有重量的 60fps 前台动效**：
+            - **指数阻尼液态玻璃游标尺**：45 根逢 5 加长精密刻度 + 两端余弦平滑渐隐 + 靠近玻璃透镜时的光学微放大效果；
+            - **有机 4 柱声波律动 + 5 秒无缝光学呼吸光晕**：播放时自然呼吸与律动，暂停或失焦后平滑收敛静息；
+          - **严格前后台性能隔离（后台取消加载 / 零帧循环）**：
+            - **Windows**：窗口最小化或隐入托盘时，立即解绑 `CompositionTarget.Rendering`、停用 UI 定时器并清空卸载播放器视觉树；窗口可见但失焦时自动关闭 60fps 帧循环，仅保留极轻量静态更新；
+            - **macOS**：监听 App/Window 激活、隐藏、最小化、关闭事件，进入后台/菜单栏时彻底卸载主界面视图与 `uiTickerTimer`；
+            - **iOS**：基于 `scenePhase` 在切入后台时立即卸载动画视图与 `uiTimer`，仅保留底层音频保活与局域网监听；
+            - **Android**：基于 `onPause` / `onStop` / `onWindowFocusChanged` 立即取消 `Choreographer` 帧回调并在后台彻底卸载卡片视图。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.1.0-alpha.1 (光学留白 UI + 液态玻璃图标版)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.2.0-alpha.1 (精工控制台重构 · 前台动效 / 后台零加载)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
               release-assets/LanMediaController-macOS.dmg \
               release-assets/LanMediaController-Windows-Portable.exe \
@@ -236,7 +241,7 @@ jobs:
               release-assets/LanMediaController-Windows-Portable.exe \
               release-assets/LanMediaController-Android.apk \
               --repo "${{ github.repository }}" \
-              --title "v3.1.0-alpha.1 (光学留白 UI + 液态玻璃图标版)" \
+              --title "v3.2.0-alpha.1 (精工控制台重构 · 前台动效 / 后台零加载)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

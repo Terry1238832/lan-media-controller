@@ -4,6 +4,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
     let startMinimized = CommandLine.arguments.contains("--minimized")
+    var onShowWindow: (() -> Void)?
+    var onHideWindow: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -16,31 +18,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            btn.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "四端媒体控制器")
+            btn.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "局域网媒体控制")
             btn.action = #selector(showMainWindow)
             btn.target = self
         }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开主窗口", action: #selector(showMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "打开控制台", action: #selector(showMainWindow), keyEquivalent: "o"))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 四端媒体控制器", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 局域网媒体控制", action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
         self.statusItem = item
 
         if startMinimized {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 for win in NSApp.windows {
                     if win.canBecomeMain {
                         win.orderOut(nil)
                     }
                 }
+                self?.onHideWindow?()
             }
         } else {
             NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.onShowWindow?()
+            }
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        onHideWindow?()
         return false
     }
 
@@ -58,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 win.makeKeyAndOrderFront(nil)
             }
         }
+        onShowWindow?()
     }
 
     @objc func quitApp() {
@@ -69,12 +77,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct LanMediaControllerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var engine = SyncEngine()
+    @StateObject private var lifecycle = RenderLifecycle()
 
     var body: some Scene {
-        WindowGroup("四端局域网媒体控制器") {
-            ContentView(engine: engine)
+        WindowGroup("局域网媒体控制") {
+            ContentView(engine: engine, lifecycle: lifecycle)
                 .onAppear {
+                    lifecycle.onTierChanged = { tier in
+                        engine.setForegroundUIActive(tier != .suspendedHidden)
+                    }
+                    appDelegate.onShowWindow = {
+                        Task { @MainActor in
+                            lifecycle.evaluate(delayed: false)
+                            engine.setForegroundUIActive(true)
+                        }
+                    }
+                    appDelegate.onHideWindow = {
+                        Task { @MainActor in
+                            lifecycle.markSuspended()
+                            engine.setForegroundUIActive(false)
+                        }
+                    }
                     engine.start()
+                    if appDelegate.startMinimized {
+                        lifecycle.markSuspended()
+                        engine.setForegroundUIActive(false)
+                    }
                 }
         }
         .windowResizability(.contentMinSize)

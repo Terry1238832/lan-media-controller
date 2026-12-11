@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		A1000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000001 /* ContentView.swift */; };
 		A1000002 /* MediaRemoteBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000002 /* MediaRemoteBridge.swift */; };
+		A1000004 /* OpticalComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000005 /* OpticalComponents.swift */; };
 		A1000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000003 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A2000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A2000002 /* MediaRemoteBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaRemoteBridge.swift; sourceTree = "<group>"; };
+		A2000005 /* OpticalComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpticalComponents.swift; sourceTree = "<group>"; };
 		A2000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A2000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A2000010 /* LanMediaController.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LanMediaController.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -44,6 +46,7 @@
 			children = (
 				A2000001 /* ContentView.swift */,
 				A2000002 /* MediaRemoteBridge.swift */,
+				A2000005 /* OpticalComponents.swift */,
 				A2000003 /* Assets.xcassets */,
 				A2000004 /* Info.plist */,
 			);
@@ -130,6 +133,7 @@
 			files = (
 				A1000001 /* ContentView.swift in Sources */,
 				A1000002 /* MediaRemoteBridge.swift in Sources */,
+				A1000004 /* OpticalComponents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -204,7 +208,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 310;
+				CURRENT_PROJECT_VERSION = 320;
 				DEVELOPMENT_TEAM = 5RK97CY47Y;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LanMediaController/Info.plist;
@@ -218,7 +222,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.1.0;
+				MARKETING_VERSION = 3.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.liangyu.lanmediacontroller;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -234,7 +238,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 310;
+				CURRENT_PROJECT_VERSION = 320;
 				DEVELOPMENT_TEAM = 5RK97CY47Y;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LanMediaController/Info.plist;
@@ -248,7 +252,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.1.0;
+				MARKETING_VERSION = 3.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.liangyu.lanmediacontroller;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
