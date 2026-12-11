@@ -60,11 +60,15 @@ public sealed class WindowsMediaController : IDisposable
         _ = RefreshNowAsync();
     }
 
+    private static bool SameSession(
+        GlobalSystemMediaTransportControlsSession a,
+        GlobalSystemMediaTransportControlsSession b) => ReferenceEquals(a, b) || Equals(a, b);
+
     private void SyncAttachedSessions(IReadOnlyList<GlobalSystemMediaTransportControlsSession> currentSessions)
     {
         foreach (var old in _attachedSessions)
         {
-            if (!currentSessions.Any(s => ReferenceEquals(s, old)))
+            if (!currentSessions.Any(s => SameSession(s, old)))
             {
                 try
                 {
@@ -75,11 +79,11 @@ public sealed class WindowsMediaController : IDisposable
                 catch { }
             }
         }
-        _attachedSessions.RemoveAll(old => !currentSessions.Any(s => ReferenceEquals(s, old)));
+        _attachedSessions.RemoveAll(old => !currentSessions.Any(s => SameSession(s, old)));
 
         foreach (var s in currentSessions)
         {
-            if (!_attachedSessions.Any(existing => ReferenceEquals(existing, s)))
+            if (!_attachedSessions.Any(existing => SameSession(existing, s)))
             {
                 try
                 {
@@ -173,9 +177,15 @@ public sealed class WindowsMediaController : IDisposable
                 var sessionList = new List<GlobalSystemMediaTransportControlsSession>();
                 if (rawSessions != null)
                 {
-                    foreach (var s in rawSessions) sessionList.Add(s);
+                    foreach (var s in rawSessions)
+                    {
+                        if (!sessionList.Any(existing => SameSession(existing, s)))
+                            sessionList.Add(s);
+                    }
                 }
-                if (currentSys != null && !sessionList.Any(s => ReferenceEquals(s, currentSys)))
+                // GetSessions() already contains the current system session; CsWinRT may return a fresh
+                // wrapper/proxy from GetCurrentSession(), so only fall back to it when GetSessions() is empty.
+                if (sessionList.Count == 0 && currentSys != null)
                 {
                     sessionList.Add(currentSys);
                 }
@@ -186,6 +196,8 @@ public sealed class WindowsMediaController : IDisposable
                 var states = new List<PlayerState>();
                 var countsByBase = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 string? currentSysSourceId = null;
+                string currentSysBaseKey = (currentSys?.SourceAppUserModelId ?? "").Trim().ToLowerInvariant();
+                string? currentSysBaseFallbackId = null;
 
                 foreach (var s in sessionList)
                 {
@@ -203,9 +215,12 @@ public sealed class WindowsMediaController : IDisposable
 
                     nextMap[sourceId] = s;
                     states.Add(st);
-                    if (currentSys != null && ReferenceEquals(s, currentSys))
+                    if (currentSys != null && SameSession(s, currentSys))
                         currentSysSourceId = sourceId;
+                    else if (currentSysBaseFallbackId == null && !string.IsNullOrEmpty(currentSysBaseKey) && baseKey == currentSysBaseKey)
+                        currentSysBaseFallbackId = sourceId;
                 }
+                currentSysSourceId ??= currentSysBaseFallbackId;
 
                 // Filter out completely blank ghost sessions if real media sessions exist
                 var meaningful = states.Where(st => !string.IsNullOrEmpty(st.Title) || st.IsPlaying || st.Duration > 0).ToList();
