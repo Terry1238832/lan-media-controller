@@ -794,7 +794,7 @@ class MainActivity : Activity() {
                 addView(toggleIcon)
                 addView(toggleText)
                 OpticalTheme.attachKeycapPress(this)
-                setOnClickListener { SyncEngine.sendCommand(targetId, "toggle", 0.0, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId }) }
+                setOnClickListener { SyncEngine.sendCommand(targetId, if (lastPlayer.isPlaying) "pause" else "play", 0.0, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId }) }
             }
 
             val nextWrap = buildOatKeycapButton(VectorGlyph.NEXT, "下一章", iconFirst = false) {

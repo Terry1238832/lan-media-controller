@@ -91,20 +91,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v3.4.2-macOS.dmg
+            dist/LanMediaController-v3.4.3-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v3.4.2-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v3.4.3-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v3.4.2-macOS.dmg
+          ls -lh dist/LanMediaController-v3.4.3-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v3.4.2-macOS.dmg
+          path: dist/LanMediaController-v3.4.3-macOS.dmg
 
       - name: Verify iOS Xcode Project Compiles (iphoneos)
         run: |
@@ -142,14 +142,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.4.2-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v3.4.2-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.4.3-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v3.4.3-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v3.4.2-Windows-Portable.exe
+          path: dist/LanMediaController-v3.4.3-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -187,14 +187,14 @@ jobs:
           gradle -p android assembleRelease --no-daemon
 
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.4.2-Android.apk
-          ls -lh dist/LanMediaController-v3.4.2-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.4.3-Android.apk
+          ls -lh dist/LanMediaController-v3.4.3-Android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/LanMediaController-v3.4.2-Android.apk
+          path: dist/LanMediaController-v3.4.3-Android.apk
 
   publish-release:
     name: Publish GitHub Pre-release
@@ -207,39 +207,38 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v3.4.2-alpha.1
+      - name: Create or update Pre-release v3.4.3-alpha.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v3.4.2-alpha.1"
+          TAG="v3.4.3-alpha.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.4.2-alpha.1（修复 iOS 远程暂停无响应）
+          ## 四端局域网媒体控制器 v3.4.3-alpha.1（修复 iOS / macOS 远程控制 3–4 秒高延迟）
 
-          修复从 Windows 等其他设备点击暂停 iPhone 音频无响应的问题（iPhone 请拉取最新 `main` 后经 Xcode 重新安装生效）：
-          - **修复 Apple Music 暂停分支被绕过**：此前 Apple Music 播放时 `AVAudioSession.isOtherAudioPlaying` 也为 `true`，导致 `!otherPlaying` 误判绕过了 `MPMusicPlayerController.pause()`；
-          - **重构第三方音频暂停打断链路**：升级独占音频会话时不再提前停止静音保活播放器，改为全零 PCM + 增益 `1.0` 保持会话活性并叠加短静音脉冲触发打断，暂停后也不会因保活中断被系统挂起；若独占模式被拒则自动回退至 `.spokenAudio` + `.interruptSpokenAudioAndMixWithOthers`（适配喜马拉雅等有声 App），若仍受 iOS 后台沙盒限制则在卡片副标题给出明确提示；
-          - **移除四端跨设备时钟丢包校验**：移除纯局域网指令入口中的 `cmd.ts >= startupMs - 5000` 墙钟比较（保留 `cmdId` 去重），避免设备系统时间偏差超过 5 秒时指令被静默丢弃；
-          - **增强 iOS 会话与监听自愈**：监听 `AVAudioSession.interruptionNotification` 同步外部手动恢复状态，并在 `NWListener` 失败后循环重试监听端口；
-          - **完整保留 v3.4.1 逐秒精准走时与 v3.4.0 多音源切换胶囊栏**。
+          彻底解除 iOS 与 macOS 串行网络队列被 UDP 阻塞读死锁的问题，远程暂停/播放恢复为毫秒级直连响应（**iPhone 请拉取最新 `main` 后用 Xcode 重新安装**）：
+          - **修复 iOS / macOS `netQueue` 串行饿死**：此前 `startUDP()` 的阻塞式 `Darwin.recvfrom(...)` 死循环占用串行队列 `netQueue`，把 `NWListener` 入站 HTTP 服务、UDP 广播发送与网卡信息刷新全部堵死，导致每次控制都先苦等 2.5s 直连超时再走下一轮 1.5s 心跳捎带。现已拆分为独立 `udpRecvQueue`、`.userInitiated` 优先级 `httpQueue` 与 `netQueue`；
+          - **零空等双路下发**：四端点击控制时先立即写入 `pendingOutgoingCmds` 再并发直连 HTTP（Windows 单次指令超时收紧至 1s），直连返回 200 立即摘除，服务端按 `cmdId` 严格去重，即使跨单向防火墙也不再先空等超时；
+          - **明确 `pause` / `play` 指令**：四端主控键按当前显示状态发送明确的 `"pause"` 或 `"play"`，避免弱网或连点两次 `toggle` 互相抵消；
+          - **iOS 执行链路降延迟**：私有 `MRMediaRemoteSendCommand` 移至后台队列异步调用，打断策略探测间隔由 `0.28s` 缩短至 `0.15s` 并记住上次生效的模式，同时心跳 `Timer` 加入 `.common` RunLoop 模式并收紧合并容差。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.4.2-alpha.1 (修复 iOS 远程暂停无响应)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.4.3-alpha.1 (修复 iOS/macOS 远程控制高延迟)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v3.4.2-macOS.dmg \
-              release-assets/LanMediaController-v3.4.2-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.2-Android.apk \
+              release-assets/LanMediaController-v3.4.3-macOS.dmg \
+              release-assets/LanMediaController-v3.4.3-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.4.3-Android.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v3.4.2-macOS.dmg \
-              release-assets/LanMediaController-v3.4.2-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.2-Android.apk \
+              release-assets/LanMediaController-v3.4.3-macOS.dmg \
+              release-assets/LanMediaController-v3.4.3-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.4.3-Android.apk \
               --repo "${{ github.repository }}" \
-              --title "v3.4.2-alpha.1 (修复 iOS 远程暂停无响应)" \
+              --title "v3.4.3-alpha.1 (修复 iOS/macOS 远程控制高延迟)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

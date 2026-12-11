@@ -566,7 +566,7 @@ struct AudioDeckCard: View {
                 }
                 .buttonStyle(KeycapPressStyle())
 
-                Button(action: { onCommand("toggle", 0, player.sourceId ?? player.effectiveSourceId) }) {
+                Button(action: { onCommand(player.isPlaying ? "pause" : "play", 0, player.sourceId ?? player.effectiveSourceId) }) {
                     HStack(spacing: 7) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 12.5, weight: .bold))

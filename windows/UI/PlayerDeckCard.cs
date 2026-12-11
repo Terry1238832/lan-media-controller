@@ -223,7 +223,7 @@ internal sealed class PlayerDeckCard
             Effect = _toggleShadow,
             Margin = new Thickness(0, 0, 10, 0)
         };
-        _toggleBtn.Click += (_, _) => onCommand("toggle", 0, _activePlayer.SourceId);
+        _toggleBtn.Click += (_, _) => onCommand(_activePlayer.IsPlaying ? "pause" : "play", 0, _activePlayer.SourceId);
 
         var nextContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         nextContent.Children.Add(new TextBlock

@@ -10,7 +10,7 @@
     <AssemblyName>LanMediaController</AssemblyName>
     <RootNamespace>LanMediaController</RootNamespace>
     <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
-    <Version>3.4.2</Version>
+    <Version>3.4.3</Version>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

@@ -133,6 +133,7 @@ final class IOSLocalMediaController {
     private var silentKeepAlivePlayer: AVAudioPlayer?
     private var pulsePlayer: AVAudioPlayer?
     private var holdingExclusiveInterrupt = false
+    private var preferSpokenInterrupt = false
     private var everSawExternalAudio = false
     private var externalAudioRunning = false
     private var externalElapsedAnchor: Double = 0
@@ -362,6 +363,20 @@ final class IOSLocalMediaController {
         return IOSPlayerState(hasMedia: false, updatedAt: now)
     }
 
+    private func sendPrivateMediaRemoteCommandAsync(_ cmd: UInt32) {
+        guard let fn = sendCmdPtr else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = fn(cmd, nil)
+        }
+    }
+
+    private func sendPrivateElapsedTimeAsync(_ seconds: Double) {
+        guard let fn = setElapsedPtr else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            fn(seconds)
+        }
+    }
+
     func executeCommand(action: String, position: Double = 0) {
         let mp = MPMusicPlayerController.systemMusicPlayer
         let otherPlaying = isOtherAudioCurrentlyPlaying()
@@ -385,26 +400,26 @@ final class IOSLocalMediaController {
 
         switch action {
         case "pause":
-            _ = sendCmdPtr?(1, nil)
             interruptExternalAudioToPause()
+            sendPrivateMediaRemoteCommandAsync(1)
         case "play":
-            _ = sendCmdPtr?(0, nil)
             releaseInterruptToResumeExternalAudio()
+            sendPrivateMediaRemoteCommandAsync(0)
         case "toggle":
             if otherPlaying {
-                _ = sendCmdPtr?(1, nil)
                 interruptExternalAudioToPause()
+                sendPrivateMediaRemoteCommandAsync(1)
             } else {
-                _ = sendCmdPtr?(0, nil)
                 releaseInterruptToResumeExternalAudio()
+                sendPrivateMediaRemoteCommandAsync(0)
             }
         case "prev":
-            _ = sendCmdPtr?(5, nil)
+            sendPrivateMediaRemoteCommandAsync(5)
         case "next":
-            _ = sendCmdPtr?(4, nil)
+            sendPrivateMediaRemoteCommandAsync(4)
         case "seek":
-            setElapsedPtr?(max(0, position))
-            _ = sendCmdPtr?(0, nil)
+            sendPrivateElapsedTimeAsync(max(0, position))
+            sendPrivateMediaRemoteCommandAsync(0)
             if holdingExclusiveInterrupt {
                 releaseInterruptToResumeExternalAudio()
             }
@@ -448,39 +463,43 @@ final class IOSLocalMediaController {
 
     private func interruptExternalAudioToPause() {
         controlHint = nil
-        let usedExclusive = activateExclusivePlayback(spokenOnly: false)
-        if !usedExclusive {
-            if !activateExclusivePlayback(spokenOnly: true) {
+        let firstSpoken = preferSpokenInterrupt
+        let secondSpoken = !firstSpoken
+
+        if !activateExclusivePlayback(spokenOnly: firstSpoken) {
+            guard activateExclusivePlayback(spokenOnly: secondSpoken) else {
                 reportBackgroundInterruptBlocked()
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self, self.holdingExclusiveInterrupt else { return }
                 if self.isOtherAudioCurrentlyPlaying() {
                     self.reportBackgroundInterruptBlocked()
                 } else {
+                    self.preferSpokenInterrupt = secondSpoken
                     self.pollAndEmit()
                 }
             }
             return
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.holdingExclusiveInterrupt else { return }
             if !self.isOtherAudioCurrentlyPlaying() {
+                self.preferSpokenInterrupt = firstSpoken
                 self.pollAndEmit()
                 return
             }
-            // Retry with spoken-audio duck/interrupt policy (targets audiobook/podcast apps such as Ximalaya).
-            guard self.activateExclusivePlayback(spokenOnly: true) else {
+            guard self.activateExclusivePlayback(spokenOnly: secondSpoken) else {
                 self.reportBackgroundInterruptBlocked()
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self, self.holdingExclusiveInterrupt else { return }
                 if self.isOtherAudioCurrentlyPlaying() {
                     self.reportBackgroundInterruptBlocked()
                 } else {
+                    self.preferSpokenInterrupt = secondSpoken
                     self.pollAndEmit()
                 }
             }
@@ -622,6 +641,9 @@ final class MediaRemoteBridge: ObservableObject {
     let deviceId: String
 
     private let mediaController = IOSLocalMediaController()
+    // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
+    private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.iosudprecv", qos: .utility)
+    private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.ioshttp", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.iosnet", qos: .utility)
 
     private lazy var scanSession: URLSession = {
@@ -701,9 +723,12 @@ final class MediaRemoteBridge: ObservableObject {
         }
 
         heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let hb = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.onHeartbeat() }
         }
+        hb.tolerance = 0.1
+        RunLoop.main.add(hb, forMode: .common)
+        heartbeatTimer = hb
 
         setForegroundUIActive(foregroundUIActive)
     }
@@ -815,11 +840,13 @@ final class MediaRemoteBridge: ObservableObject {
         }
 
         guard !peerIP.isEmpty else { return }
+        // Queue immediately for heartbeat piggybacking in parallel with direct HTTP; executedCmdIds deduplicates.
+        pendingOutgoingCmds[targetDeviceId, default: []].append(cmd)
         Task { [weak self] in
             guard let self else { return }
             let ok = await self.postCommandDirect(cmd: cmd, ip: peerIP, port: peerPort)
-            if !ok {
-                self.pendingOutgoingCmds[targetDeviceId, default: []].append(cmd)
+            if ok {
+                self.pendingOutgoingCmds[targetDeviceId]?.removeAll { $0.cmdId == cmd.cmdId }
             }
         }
     }
@@ -970,7 +997,7 @@ final class MediaRemoteBridge: ObservableObject {
     // MARK: - UDP Multicast (224.0.0.167:53318) & Broadcast
 
     private func startUDP() {
-        netQueue.async { [weak self] in
+        udpRecvQueue.async { [weak self] in
             guard let self else { return }
             let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
             guard fd >= 0 else { return }
@@ -1085,7 +1112,7 @@ final class MediaRemoteBridge: ObservableObject {
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handleHTTPConnection(conn)
             }
-            listener.start(queue: netQueue)
+            listener.start(queue: httpQueue)
             self.httpListener = listener
         } catch {
             startHTTPServer(startingPort: startingPort + 1)
@@ -1093,7 +1120,7 @@ final class MediaRemoteBridge: ObservableObject {
     }
 
     private nonisolated func handleHTTPConnection(_ conn: NWConnection) {
-        conn.start(queue: netQueue)
+        conn.start(queue: httpQueue)
         receiveHTTPData(conn: conn, accumulated: Data())
     }
 

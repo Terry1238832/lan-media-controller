@@ -26,6 +26,9 @@ final class SyncEngine: ObservableObject {
     private var httpPort: Int = Int(SyncEngine.defaultPort)
 
     private let mediaController = MacMediaController()
+    // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
+    private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macudprecv", qos: .utility)
+    private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.machttp", qos: .userInitiated)
     private let netQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macnet", qos: .utility)
 
     private lazy var scanSession: URLSession = {
@@ -231,11 +234,12 @@ final class SyncEngine: ObservableObject {
         }
 
         guard !peerIP.isEmpty else { return }
+        pendingOutgoingCmds[targetDeviceId, default: []].append(cmd)
         Task { [weak self] in
             guard let self else { return }
             let ok = await self.postCommandDirect(cmd: cmd, ip: peerIP, port: peerPort)
-            if !ok {
-                self.pendingOutgoingCmds[targetDeviceId, default: []].append(cmd)
+            if ok {
+                self.pendingOutgoingCmds[targetDeviceId]?.removeAll { $0.cmdId == cmd.cmdId }
             }
         }
     }
@@ -394,7 +398,7 @@ final class SyncEngine: ObservableObject {
     // MARK: - UDP Multicast (224.0.0.167:53318) & Broadcast
 
     private func startUDP() {
-        netQueue.async { [weak self] in
+        udpRecvQueue.async { [weak self] in
             guard let self else { return }
             let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
             guard fd >= 0 else { return }
@@ -494,7 +498,13 @@ final class SyncEngine: ObservableObject {
                 if case .failed = state {
                     listener?.cancel()
                     Task { @MainActor [weak self] in
-                        self?.startHTTPServer(startingPort: startingPort + 1)
+                        guard let self else { return }
+                        self.httpListener = nil
+                        let nextPort = startingPort < Int(Self.defaultPort) + 4 ? startingPort + 1 : Int(Self.defaultPort)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            guard let self, self.started, self.httpListener == nil else { return }
+                            self.startHTTPServer(startingPort: nextPort)
+                        }
                     }
                 } else if case .ready = state {
                     Task { @MainActor [weak self] in
@@ -505,7 +515,7 @@ final class SyncEngine: ObservableObject {
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handleHTTPConnection(conn)
             }
-            listener.start(queue: netQueue)
+            listener.start(queue: httpQueue)
             self.httpListener = listener
         } catch {
             startHTTPServer(startingPort: startingPort + 1)
@@ -513,7 +523,7 @@ final class SyncEngine: ObservableObject {
     }
 
     private nonisolated func handleHTTPConnection(_ conn: NWConnection) {
-        conn.start(queue: netQueue)
+        conn.start(queue: httpQueue)
         receiveHTTPData(conn: conn, accumulated: Data())
     }
 

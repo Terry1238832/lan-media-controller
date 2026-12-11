@@ -11,8 +11,8 @@ android {
         applicationId = "com.local.lanmediacontroller"
         minSdk = 26
         targetSdk = 34
-        versionCode = 342
-        versionName = "3.4.2"
+        versionCode = 343
+        versionName = "3.4.3"
     }
 
     signingConfigs {

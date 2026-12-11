@@ -259,6 +259,15 @@ public sealed class SyncEngine : IDisposable
 
         if (!string.IsNullOrEmpty(peerIp))
         {
+            lock (_stateLock)
+            {
+                if (!_pendingOutgoingCmds.TryGetValue(cmd.TargetDeviceId, out var list))
+                {
+                    list = new List<CommandPacket>();
+                    _pendingOutgoingCmds[cmd.TargetDeviceId] = list;
+                }
+                list.Add(cmd);
+            }
             _ = SendCommandDirectOrQueueAsync(cmd, peerIp, peerPort);
         }
     }
@@ -269,27 +278,22 @@ public sealed class SyncEngine : IDisposable
         {
             var json = JsonSerializer.Serialize(cmd, ProtocolJson.Options);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            using var resp = await _syncClient.PostAsync($"http://{ip}:{port}/api/lmc/v1/command", content, _cts.Token);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            timeoutCts.CancelAfter(1000);
+            using var resp = await _syncClient.PostAsync($"http://{ip}:{port}/api/lmc/v1/command", content, timeoutCts.Token);
             if (resp.IsSuccessStatusCode)
             {
-                var respBody = await resp.Content.ReadAsStringAsync(_cts.Token);
+                lock (_stateLock)
+                {
+                    if (_pendingOutgoingCmds.TryGetValue(cmd.TargetDeviceId, out var list))
+                        list.RemoveAll(c => c.CmdId == cmd.CmdId);
+                }
+                var respBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
                 if (!string.IsNullOrWhiteSpace(respBody))
                     IngestAnnouncementJson(respBody, ip, replyIfAnnounce: false);
-                return;
             }
         }
         catch { }
-
-        // One-way firewall fallback: queue command so peer receives it in the next register HTTP 200 response
-        lock (_stateLock)
-        {
-            if (!_pendingOutgoingCmds.TryGetValue(cmd.TargetDeviceId, out var list))
-            {
-                list = new List<CommandPacket>();
-                _pendingOutgoingCmds[cmd.TargetDeviceId] = list;
-            }
-            list.Add(cmd);
-        }
     }
 
     private void OnHeartbeat()

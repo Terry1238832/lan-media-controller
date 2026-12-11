@@ -547,7 +547,7 @@ struct IOSAudioDeckCard: View {
                 }
                 .buttonStyle(IOSKeycapPressStyle())
 
-                Button(action: { onCommand("toggle", 0, commandSourceId) }) {
+                Button(action: { onCommand(player.isPlaying ? "pause" : "play", 0, commandSourceId) }) {
                     HStack(spacing: 7) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .bold))

@@ -246,11 +246,14 @@ object SyncEngine {
         notifyUpdated()
 
         if (peerIp.isNotEmpty()) {
+            synchronized(lock) {
+                pendingOutgoingCmds.getOrPut(targetDeviceId) { mutableListOf() }.add(cmd)
+            }
             ioExecutor.execute {
                 val ok = postCommandDirect(cmd, peerIp, peerPort)
-                if (!ok) {
+                if (ok) {
                     synchronized(lock) {
-                        pendingOutgoingCmds.getOrPut(targetDeviceId) { mutableListOf() }.add(cmd)
+                        pendingOutgoingCmds[targetDeviceId]?.removeAll { it.cmdId == cmd.cmdId }
                     }
                 }
             }
