@@ -3,18 +3,58 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="四端局域网媒体控制器"
         Width="560"
-        Height="760"
+        Height="780"
         MinWidth="490"
-        MinHeight="620"
+        MinHeight="640"
         WindowStartupLocation="CenterScreen"
-        Background="#0B1120"
-        Foreground="#F8FAFC"
-        FontFamily="Microsoft YaHei UI, Segoe UI">
+        Background="#F7F9FC"
+        Foreground="#111418"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI">
     <Window.Resources>
-        <Style x:Key="DarkButtonStyle" TargetType="Button">
-            <Setter Property="Foreground" Value="#F8FAFC"/>
-            <Setter Property="Background" Value="#1E293B"/>
+        <!-- Primary Obsidian Pill CTA (Dinggao Restrained Contrast) -->
+        <Style x:Key="ObsidianButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="Background" Value="#111418"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="12"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.90"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.78"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Secondary Crisp Light Surface Pill Button -->
+        <Style x:Key="LightPillButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="#111418"/>
+            <Setter Property="Background" Value="#F3F6FA"/>
+            <Setter Property="BorderBrush" Value="#E4EAF2"/>
+            <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="12,9"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -24,16 +64,19 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="border"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="10"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="12"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Opacity" Value="0.88"/>
+                                <Setter TargetName="border" Property="Background" Value="#EBF1F8"/>
+                                <Setter TargetName="border" Property="BorderBrush" Value="#D3DEEC"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="border" Property="Opacity" Value="0.72"/>
+                                <Setter TargetName="border" Property="Background" Value="#E2EAF4"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -41,24 +84,64 @@
             </Setter>
         </Style>
 
-        <Style x:Key="DarkTextBoxStyle" TargetType="TextBox">
-            <Setter Property="Background" Value="#090E1A"/>
-            <Setter Property="Foreground" Value="#F8FAFC"/>
-            <Setter Property="CaretBrush" Value="#60A5FA"/>
-            <Setter Property="BorderBrush" Value="#25344E"/>
+        <!-- Clean Light Input Box -->
+        <Style x:Key="LightTextBoxStyle" TargetType="TextBox">
+            <Setter Property="Background" Value="#F5F7FA"/>
+            <Setter Property="Foreground" Value="#111418"/>
+            <Setter Property="CaretBrush" Value="#1677FF"/>
+            <Setter Property="BorderBrush" Value="#E3E9F2"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="10,8"/>
-            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border Background="{TemplateBinding Background}"
+                        <Border x:Name="boxBorder"
+                                Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="10">
+                                CornerRadius="12">
                             <ScrollViewer x:Name="PART_ContentHost" Margin="2"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="boxBorder" Property="Background" Value="#FFFFFF"/>
+                                <Setter TargetName="boxBorder" Property="BorderBrush" Value="#1677FF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Tactile Pill Switch for Auto-Start -->
+        <Style x:Key="PillToggleCheckBoxStyle" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="#5C6776"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ContentPresenter VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Border x:Name="track" Width="38" Height="22" CornerRadius="11"
+                                    Background="#E2E8F0" Padding="2">
+                                <Ellipse x:Name="knob" Width="18" Height="18" Fill="#FFFFFF"
+                                         HorizontalAlignment="Left">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect Color="#0F172A" BlurRadius="4" ShadowDepth="1" Direction="270" Opacity="0.16"/>
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                            </Border>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="track" Property="Background" Value="#1677FF"/>
+                                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -66,68 +149,88 @@
     </Window.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="18,16,18,22">
-            <!-- Header Bar -->
-            <Grid Margin="0,0,0,14">
+        <StackPanel Margin="22,20,22,26">
+            <!-- Minimal Optical Header Bar -->
+            <Grid Margin="0,0,0,18">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <Border Grid.Column="0" Width="38" Height="38" CornerRadius="11" Margin="0,0,12,0">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#3B82F6" Offset="0"/>
-                            <GradientStop Color="#8B5CF6" Offset="1"/>
-                        </LinearGradientBrush>
-                    </Border.Background>
-                    <TextBlock Text="♫" FontSize="20" FontWeight="Bold" Foreground="White"
-                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <!-- Optical Dial + Liquid Glass Play Mark -->
+                <Border Grid.Column="0" Width="40" Height="40" CornerRadius="12" Margin="0,0,12,0"
+                        Background="#FFFFFF" BorderBrush="#E5ECF5" BorderThickness="1">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#0F172A" BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.06"/>
+                    </Border.Effect>
+                    <Grid>
+                        <Ellipse Width="28" Height="28" Stroke="#DCE5F1" StrokeThickness="1"/>
+                        <Ellipse Width="18" Height="18">
+                            <Ellipse.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="#63B8FF" Offset="0"/>
+                                    <GradientStop Color="#1677FF" Offset="0.55"/>
+                                    <GradientStop Color="#0A45D8" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Ellipse.Fill>
+                            <Ellipse.Effect>
+                                <DropShadowEffect Color="#1677FF" BlurRadius="6" ShadowDepth="1" Direction="270" Opacity="0.32"/>
+                            </Ellipse.Effect>
+                        </Ellipse>
+                        <Polygon Points="0,0 0,8 6.5,4" Fill="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1.5,0,0,0"/>
+                    </Grid>
                 </Border>
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="四端局域网媒体控制器" FontSize="16" FontWeight="Bold" Foreground="#F8FAFC"/>
-                    <TextBlock Text="LocalSend 极简直连 · 发现即控制" FontSize="11" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                    <TextBlock Text="局域网媒体控制" FontSize="17" FontWeight="Bold" Foreground="#111418"/>
+                    <TextBlock Text="LAN MEDIA · 发现即控 · 零配对直连" FontSize="10.5" FontWeight="Medium" Foreground="#8C98A8" Margin="0,2,0,0"/>
                 </StackPanel>
 
-                <Border Grid.Column="2" Background="#162036" BorderBrush="#24334F" BorderThickness="1"
-                        CornerRadius="16" Padding="12,6" VerticalAlignment="Center">
+                <!-- LAN Status Capsule -->
+                <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="#E5ECF5" BorderThickness="1"
+                        CornerRadius="18" Padding="12,6" VerticalAlignment="Center">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#0F172A" BlurRadius="8" ShadowDepth="1" Direction="270" Opacity="0.04"/>
+                    </Border.Effect>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="7" Height="7" Fill="#10B981" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                        <Ellipse Width="7" Height="7" Fill="#1677FF" Margin="0,0,7,0" VerticalAlignment="Center"/>
                         <TextBlock x:Name="LanNameText" Text="正在检测局域网..." FontSize="12"
-                                   FontWeight="SemiBold" Foreground="#E2E8F0" MaxWidth="180" TextTrimming="CharacterEllipsis"/>
+                                   FontWeight="SemiBold" Foreground="#1E293B" MaxWidth="170" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
             </Grid>
 
-            <!-- Local Identity, Auto-Start & LocalSend Scan Bar -->
-            <Border Background="#162036" BorderBrush="#24334F" BorderThickness="1" CornerRadius="16" Padding="16" Margin="0,0,0,14">
+            <!-- Identity, Auto-Start & LocalSend Discovery Surface -->
+            <Border Background="#FFFFFF" BorderBrush="#E6ECF4" BorderThickness="1" CornerRadius="18" Padding="18" Margin="0,0,0,18">
+                <Border.Effect>
+                    <DropShadowEffect Color="#0F172A" BlurRadius="16" ShadowDepth="3" Direction="270" Opacity="0.05"/>
+                </Border.Effect>
                 <StackPanel>
-                    <Grid Margin="0,0,0,8">
+                    <Grid Margin="0,0,0,10">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="本机名称" FontSize="12" FontWeight="SemiBold" Foreground="#94A3B8" VerticalAlignment="Center"/>
-                            <Border Background="#1E3A5F" CornerRadius="7" Padding="8,2" Margin="8,0,0,0">
-                                <TextBlock Text="Windows" FontSize="11" FontWeight="Bold" Foreground="#60A5FA"/>
+                            <TextBlock Text="本机名称" FontSize="12" FontWeight="SemiBold" Foreground="#647082" VerticalAlignment="Center"/>
+                            <Border Background="#F2F5F9" BorderBrush="#E5EBF2" BorderThickness="1" CornerRadius="7" Padding="8,2" Margin="8,0,0,0">
+                                <TextBlock Text="Windows" FontSize="10.5" FontWeight="SemiBold" Foreground="#3D4858"/>
                             </Border>
                         </StackPanel>
-                        <CheckBox x:Name="AutoStartCheck" Content="开机自动启动（托盘静默运行）"
-                                  Foreground="#E2E8F0" FontSize="12" FontWeight="SemiBold"
+                        <CheckBox x:Name="AutoStartCheck" Content="开机静默自启"
+                                  Style="{StaticResource PillToggleCheckBoxStyle}"
                                   HorizontalAlignment="Right" VerticalAlignment="Center"
-                                  Cursor="Hand" Click="AutoStartCheck_Click"/>
+                                  Click="AutoStartCheck_Click"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,12">
+                    <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="DeviceNameBox" Style="{StaticResource DarkTextBoxStyle}" MaxLength="24" Margin="0,0,8,0"/>
-                        <Button Grid.Column="1" Content="保存名称" Style="{StaticResource DarkButtonStyle}"
-                                Background="#26344E" Padding="14,9" Click="SaveNameBtn_Click"/>
+                        <TextBox x:Name="DeviceNameBox" Style="{StaticResource LightTextBoxStyle}" MaxLength="24" Margin="0,0,8,0"/>
+                        <Button Grid.Column="1" Content="保存" Style="{StaticResource LightPillButtonStyle}"
+                                Padding="16,9" Click="SaveNameBtn_Click"/>
                     </Grid>
 
-                    <Border Height="1" Background="#24334F" Margin="0,0,0,12"/>
+                    <Border Height="1" Background="#EEF2F7" Margin="0,0,0,14"/>
 
                     <!-- LocalSend-style Scan & Optional Manual IP Bar -->
                     <Grid>
@@ -135,34 +238,34 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="ScanBtn" Content="🔄 扫描附近设备" Style="{StaticResource DarkButtonStyle}"
-                                Background="#3B82F6" FontSize="13" FontWeight="Bold" Padding="12,9"
+                        <Button x:Name="ScanBtn" Content="扫描附近设备" Style="{StaticResource ObsidianButtonStyle}"
                                 Margin="0,0,8,0" Click="ScanBtn_Click"/>
-                        <Button Grid.Column="1" Content="+ 手动 IP" Style="{StaticResource DarkButtonStyle}"
-                                Background="#24334E" FontSize="12" Padding="12,9" Click="ToggleManualIpBtn_Click"/>
+                        <Button Grid.Column="1" Content="+ 手动 IP" Style="{StaticResource LightPillButtonStyle}"
+                                FontSize="12" Padding="14,10" Click="ToggleManualIpBtn_Click"/>
                     </Grid>
 
-                    <Grid x:Name="ManualIpPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                    <Grid x:Name="ManualIpPanel" Visibility="Collapsed" Margin="0,12,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="ManualIpBox" Style="{StaticResource DarkTextBoxStyle}"
+                        <TextBox x:Name="ManualIpBox" Style="{StaticResource LightTextBoxStyle}"
                                  FontFamily="Consolas" FontSize="13" Margin="0,0,8,0"
                                  ToolTip="输入同局域网设备 IP（如 10.0.0.149）"/>
-                        <Button Grid.Column="1" x:Name="ConnectIpBtn" Content="直连" Style="{StaticResource DarkButtonStyle}"
-                                Background="#10B981" Padding="14,8" Click="ConnectIpBtn_Click"/>
+                        <Button Grid.Column="1" x:Name="ConnectIpBtn" Content="直连" Style="{StaticResource ObsidianButtonStyle}"
+                                Background="#1677FF" Padding="16,9" Click="ConnectIpBtn_Click"/>
                     </Grid>
                 </StackPanel>
             </Border>
 
             <!-- Nearby Devices Section Header -->
-            <Grid Margin="4,0,4,10">
-                <TextBlock Text="附近设备播放器（发现即控制）" FontSize="13" FontWeight="SemiBold" Foreground="#94A3B8"/>
-                <TextBlock x:Name="DeviceCountText" Text="本机 + 0 台附近设备" FontSize="12" Foreground="#64748B" HorizontalAlignment="Right"/>
+            <Grid Margin="4,0,4,12">
+                <TextBlock Text="附近设备" FontSize="12.5" FontWeight="SemiBold" Foreground="#5C6776"/>
+                <TextBlock x:Name="DeviceCountText" Text="本机 · 0 台附近设备" FontSize="11.5"
+                           FontFamily="Consolas" Foreground="#8C98A8" HorizontalAlignment="Right"/>
             </Grid>
 
-            <!-- Reusable Player Cards Container -->
+            <!-- Precision Audio Deck Player Cards -->
             <StackPanel x:Name="PlayersContainer"/>
         </StackPanel>
     </ScrollViewer>

@@ -1,8 +1,16 @@
 package com.local.lanmediacontroller
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -12,14 +20,14 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.max
@@ -32,7 +40,7 @@ class MainActivity : Activity() {
     private lateinit var lanNameText: TextView
     private lateinit var permissionBanner: LinearLayout
     private lateinit var deviceNameEdit: EditText
-    private lateinit var autoStartCheck: CheckBox
+    private lateinit var autoStartSwitch: Switch
     private lateinit var scanBtn: Button
     private lateinit var manualIpRow: LinearLayout
     private lateinit var manualIpEdit: EditText
@@ -52,25 +60,40 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun dpf(v: Float): Float = v * resources.displayMetrics.density
 
-    private fun roundedBg(colorHex: String, radiusDp: Int, strokeHex: String? = null, strokeDp: Int = 1): GradientDrawable {
+    private fun roundedBg(
+        colorHex: String,
+        radiusDp: Int,
+        strokeHex: String? = null,
+        strokeWidthDp: Float = 1f
+    ): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(colorHex))
-            cornerRadius = dp(radiusDp).toFloat()
-            if (strokeHex != null) setStroke(dp(strokeDp), Color.parseColor(strokeHex))
+            cornerRadius = dpf(radiusDp.toFloat())
+            if (strokeHex != null) setStroke(max(1, dpf(strokeWidthDp).toInt()), Color.parseColor(strokeHex))
         }
     }
 
-    private fun platformColors(platform: String): Pair<String, String> = when (platform.lowercase()) {
-        "windows" -> "#1E3A5F" to "#60A5FA"
-        "macos" -> "#332152" to "#C084FC"
-        "ios" -> "#4C1D3D" to "#F472B6"
-        "android" -> "#143C33" to "#34D399"
-        else -> "#1E293B" to "#CBD5E1"
+    private fun cobaltGradientBg(radiusDp: Int): GradientDrawable {
+        return GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#2D96FF"), Color.parseColor("#0F5FE6"))
+        ).apply {
+            cornerRadius = dpf(radiusDp.toFloat())
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
 
         val svcIntent = Intent(this, LanSyncService::class.java)
         try {
@@ -81,7 +104,7 @@ class MainActivity : Activity() {
 
         buildLayout()
         deviceNameEdit.setText(SyncEngine.deviceName)
-        autoStartCheck.isChecked = SyncEngine.isAutoStartEnabled(this)
+        autoStartSwitch.isChecked = SyncEngine.isAutoStartEnabled(this)
         SyncEngine.addListener(syncListener)
         refreshUI()
         mainHandler.postDelayed(ticker, 500)
@@ -99,76 +122,109 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun stylePillButton(btn: Button) {
+        btn.isAllCaps = false
+        btn.stateListAnimator = null
+        btn.minHeight = dp(42)
+        btn.minimumHeight = dp(42)
+    }
+
     private fun buildLayout() {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B1120"))
+            setBackgroundColor(Color.parseColor("#F7F9FC"))
             isFillViewport = true
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(28))
+            setPadding(dp(18), dp(20), dp(18), dp(30))
         }
         scroll.addView(root)
 
-        // Header
+        // Optical Minimal Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(16)
             }
         }
+
+        val logoView = OpticalLogoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginEnd = dp(12)
+            }
+        }
+        header.addView(logoView)
+
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "四端局域网媒体控制器"
+            text = "局域网媒体控制"
             textSize = 17f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(Color.parseColor("#111418"))
         })
         titleCol.addView(TextView(this).apply {
-            text = "LocalSend 极简直连 · 发现即控制"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
+            text = "LAN MEDIA · 发现即控 · 零配对"
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#8C98A8"))
         })
         header.addView(titleCol)
 
+        val lanPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(11), dp(6), dp(12), dp(6))
+            background = roundedBg("#FFFFFF", 18, "#E5ECF5")
+            elevation = dpf(1.5f)
+        }
+        lanPill.addView(View(this).apply {
+            background = roundedBg("#1677FF", 4)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) }
+        })
         lanNameText = TextView(this).apply {
-            text = "正在检测局域网..."
-            textSize = 12f
+            text = "检测局域网..."
+            textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = roundedBg("#162036", 16, "#24334F")
+            setTextColor(Color.parseColor("#111418"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(120)
         }
-        header.addView(lanNameText)
+        lanPill.addView(lanNameText)
+        header.addView(lanPill)
         root.addView(header)
 
-        // Notification Listener Permission Banner
+        // Clean Ice-Blue Notification Listener Permission Banner
         permissionBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBg("#2B1F0F", 12, "#D97706")
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            background = roundedBg("#EEF6FF", 14, "#CBE4FF")
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(14)
             }
             addView(TextView(context).apply {
                 text = "授权“通知使用权”后可实时读取 QQ音乐/网易云 歌名与进度条"
                 textSize = 12f
-                setTextColor(Color.parseColor("#FDE68A"))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setTextColor(Color.parseColor("#1261D9"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
             })
             addView(Button(context).apply {
                 text = "去开启"
                 textSize = 12f
+                setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                background = roundedBg("#D97706", 8)
-                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = roundedBg("#1677FF", 10)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                isAllCaps = false
+                stateListAnimator = null
+                minHeight = dp(34)
+                minimumHeight = dp(34)
                 setOnClickListener {
                     try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
                 }
@@ -176,13 +232,14 @@ class MainActivity : Activity() {
         }
         root.addView(permissionBanner)
 
-        // Local Identity, Auto-Start & Scan Panel
+        // Local Identity, Auto-Start & LocalSend Scan Surface
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = roundedBg("#162036", 16, "#24334F")
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedBg("#FFFFFF", 18, "#E6ECF4")
+            elevation = dpf(2f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(16)
             }
         }
 
@@ -190,34 +247,40 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(10)
             }
             addView(TextView(context).apply {
                 text = "本机名称"
                 textSize = 12f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#5C6776"))
             })
             addView(TextView(context).apply {
                 text = "Android"
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#34D399"))
+                setTextColor(Color.parseColor("#3D4858"))
                 setPadding(dp(8), dp(2), dp(8), dp(2))
-                background = roundedBg("#143C33", 7)
+                background = roundedBg("#F2F5F9", 7, "#E5EBF2")
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = dp(8)
                 }
             })
             addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
-            autoStartCheck = CheckBox(context).apply {
-                text = "开机自启"
+            autoStartSwitch = Switch(context).apply {
+                text = "开机自启  "
                 textSize = 12f
-                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextColor(Color.parseColor("#5C6776"))
+                thumbTintList = ColorStateList.valueOf(Color.WHITE)
+                trackTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(Color.parseColor("#1677FF"), Color.parseColor("#D5DEE9"))
+                )
                 setOnCheckedChangeListener { _, checked ->
                     SyncEngine.setAutoStartEnabled(this@MainActivity, checked)
                 }
             }
-            addView(autoStartCheck)
+            addView(autoStartSwitch)
         }
         panel.addView(idHeader)
 
@@ -225,27 +288,29 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
+                bottomMargin = dp(14)
             }
         }
         deviceNameEdit = EditText(this).apply {
             hint = "输入设备名称"
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.parseColor("#F8FAFC"))
-            textSize = 14f
+            setHintTextColor(Color.parseColor("#94A0B0"))
+            setTextColor(Color.parseColor("#111418"))
+            textSize = 13.5f
             isSingleLine = true
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBg("#090E1A", 10, "#24334F")
+            background = roundedBg("#F4F7FA", 12, "#E3E9F2")
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
         }
         val saveBtn = Button(this).apply {
-            text = "保存名称"
+            text = "保存"
             textSize = 13f
-            setTextColor(Color.WHITE)
-            background = roundedBg("#26344E", 10)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#111418"))
+            background = roundedBg("#F3F6FA", 12, "#E4EAF2")
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            stylePillButton(this)
             setOnClickListener {
                 SyncEngine.saveDeviceName(deviceNameEdit.text.toString())
                 Toast.makeText(this@MainActivity, "设备名称已保存", Toast.LENGTH_SHORT).show()
@@ -255,17 +320,25 @@ class MainActivity : Activity() {
         nameRow.addView(saveBtn)
         panel.addView(nameRow)
 
+        panel.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#EEF2F7"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                bottomMargin = dp(14)
+            }
+        })
+
         // Scan + Manual IP Row
         val scanRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         scanBtn = Button(this).apply {
-            text = "🔄 扫描附近设备"
+            text = "扫描附近设备"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = roundedBg("#3B82F6", 10)
+            background = roundedBg("#111418", 12)
+            stylePillButton(this)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
@@ -274,9 +347,11 @@ class MainActivity : Activity() {
         val toggleIpBtn = Button(this).apply {
             text = "+ 手动 IP"
             textSize = 12f
-            setTextColor(Color.WHITE)
-            background = roundedBg("#24334E", 10)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#111418"))
+            background = roundedBg("#F3F6FA", 12, "#E4EAF2")
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            stylePillButton(this)
             setOnClickListener {
                 manualIpRow.visibility = if (manualIpRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
@@ -290,18 +365,18 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10)
+                topMargin = dp(12)
             }
         }
         manualIpEdit = EditText(this).apply {
             hint = "输入局域网 IP（如 10.0.0.206）"
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#94A0B0"))
+            setTextColor(Color.parseColor("#111418"))
             textSize = 13f
             typeface = Typeface.MONOSPACE
             isSingleLine = true
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            background = roundedBg("#090E1A", 10, "#24334F")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBg("#F4F7FA", 12, "#E3E9F2")
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
@@ -309,9 +384,11 @@ class MainActivity : Activity() {
         val connectIpBtn = Button(this).apply {
             text = "直连"
             textSize = 13f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = roundedBg("#10B981", 10)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = roundedBg("#1677FF", 12)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            stylePillButton(this)
             setOnClickListener {
                 val target = manualIpEdit.text.toString()
                 SyncEngine.connectManualIp(target) { ok ->
@@ -330,21 +407,25 @@ class MainActivity : Activity() {
         // Section Header
         val secRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
             }
         }
         secRow.addView(TextView(this).apply {
-            text = "附近设备播放器（发现即控制）"
-            textSize = 13f
+            text = "附近设备"
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#5C6776"))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         deviceCountText = TextView(this).apply {
-            text = "本机 + 0 台附近设备"
-            textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
+            text = "本机 · 0 台附近设备"
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#8C98A8"))
         }
         secRow.addView(deviceCountText)
         root.addView(secRow)
@@ -358,10 +439,11 @@ class MainActivity : Activity() {
     private fun refreshUI() {
         lanNameText.text = SyncEngine.displayedLanName
         permissionBanner.visibility = if (AndroidMediaController.isNotificationAccessGranted(this)) View.GONE else View.VISIBLE
-        scanBtn.text = if (SyncEngine.isScanning) "正在扫描局域网设备..." else "🔄 扫描附近设备"
+        scanBtn.text = if (SyncEngine.isScanning) "正在扫描局域网..." else "扫描附近设备"
+        scanBtn.background = if (SyncEngine.isScanning) cobaltGradientBg(12) else roundedBg("#111418", 12)
 
         val peers = SyncEngine.getNearbyPeersSnapshot()
-        deviceCountText.text = if (peers.isNotEmpty()) "已发现 ${peers.size} 台附近设备" else "本机 + 0 台附近设备"
+        deviceCountText.text = if (peers.isNotEmpty()) "在线 ${1 + peers.size} 台（含 ${peers.size} 台附近设备）" else "本机 · 0 台附近设备"
 
         val desired = ArrayList<CardData>()
         desired.add(CardData(SyncEngine.deviceId, SyncEngine.deviceName, "android", "本机", SyncEngine.localPlayer))
@@ -394,28 +476,236 @@ class MainActivity : Activity() {
         val player: PlayerState
     )
 
+    private inner class OpticalLogoView(ctx: Context) : View(ctx) {
+        private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E5ECF5")
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1f)
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DCE5F1")
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1f)
+        }
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 22, 119, 255) }
+        private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val playPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val cardRect = RectF()
+        private val triPath = Path()
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = dpf(12f)
+            cardRect.set(dpf(0.5f), dpf(0.5f), w - dpf(0.5f), h - dpf(0.5f))
+            canvas.drawRoundRect(cardRect, r, r, cardPaint)
+            canvas.drawRoundRect(cardRect, r, r, borderPaint)
+
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            canvas.drawCircle(cx, cy, w * 0.35f, ringPaint)
+
+            // Transmitted cool shadow under cobalt lens
+            canvas.drawCircle(cx, cy + dpf(1.8f), w * 0.25f, glowPaint)
+
+            val lensR = w * 0.23f
+            discPaint.shader = LinearGradient(
+                cx - lensR, cy - lensR, cx + lensR, cy + lensR,
+                Color.parseColor("#63B8FF"), Color.parseColor("#0A45D8"),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, lensR, discPaint)
+
+            val ps = w * 0.085f
+            triPath.reset()
+            triPath.moveTo(cx - ps * 0.55f, cy - ps * 0.9f)
+            triPath.lineTo(cx - ps * 0.55f, cy + ps * 0.9f)
+            triPath.lineTo(cx + ps * 0.95f, cy)
+            triPath.close()
+            canvas.drawPath(triPath, playPaint)
+        }
+    }
+
+    /**
+     * Dinggao Precision Vernier Scrubber:
+     * 41 rhythmic vertical ticks (every 5th tick elongated & stronger, edge alpha fade-out),
+     * cobalt focus illumination, and optical liquid-glass bead thumb with soft cool glow.
+     */
+    private inner class VernierScrubberView(
+        ctx: Context,
+        private val onPreview: (Double) -> Unit,
+        private val onCommit: (Double) -> Unit
+    ) : View(ctx) {
+        private val tickCount = 41
+        private var maxVal = 300.0
+        private var currentVal = 0.0
+        private var isPlaying = false
+        var isDragging = false
+            private set
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1.5f)
+        }
+        private val thumbDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1677FF") }
+        private val rect = RectF()
+
+        fun setState(value: Double, maximum: Double, playing: Boolean) {
+            maxVal = max(1.0, maximum)
+            isPlaying = playing
+            if (!isDragging) currentVal = value.coerceIn(0.0, maxVal)
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec)
+            setMeasuredDimension(w, dp(34))
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val pad = dpf(11f)
+            val usable = max(1f, width - pad * 2f)
+            fun calcVal(x: Float): Double {
+                val ratio = ((x - pad) / usable).coerceIn(0f, 1f)
+                return ratio.toDouble() * maxVal
+            }
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    isDragging = true
+                    currentVal = calcVal(event.x)
+                    onPreview(currentVal)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isDragging) {
+                        currentVal = calcVal(event.x)
+                        onPreview(currentVal)
+                        invalidate()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isDragging) {
+                        currentVal = calcVal(event.x)
+                        isDragging = false
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        invalidate()
+                        onCommit(currentVal)
+                        return true
+                    }
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            if (w <= dpf(24f)) return
+
+            val pad = dpf(11f)
+            val usable = max(1f, w - pad * 2f)
+            val ratio = (currentVal / maxVal).toFloat().coerceIn(0f, 1f)
+            val thumbX = pad + ratio * usable
+            val trackY = dpf(21f)
+            val trackH = dpf(3f)
+
+            // Base track
+            trackPaint.color = Color.parseColor("#E8EEF6")
+            rect.set(pad, trackY - trackH * 0.5f, pad + usable, trackY + trackH * 0.5f)
+            canvas.drawRoundRect(rect, trackH * 0.5f, trackH * 0.5f, trackPaint)
+
+            // Cobalt gradient active fill
+            val fillW = max(0f, ratio * usable)
+            if (fillW > 1f) {
+                fillPaint.shader = LinearGradient(
+                    pad, trackY, pad + fillW, trackY,
+                    Color.parseColor("#3BA0FF"), Color.parseColor("#0F5FE6"),
+                    Shader.TileMode.CLAMP
+                )
+                rect.set(pad, trackY - trackH * 0.5f, pad + fillW, trackY + trackH * 0.5f)
+                canvas.drawRoundRect(rect, trackH * 0.5f, trackH * 0.5f, fillPaint)
+            }
+
+            // 41 precision rhythmic ticks (every 5th elongated, edge fade-out)
+            for (i in 0 until tickCount) {
+                val frac = i.toFloat() / (tickCount - 1)
+                val tx = pad + frac * usable
+                val major = (i % 5 == 0)
+                val passed = frac <= ratio + 0.004f
+                val edgeDist = min(frac, 1f - frac)
+                val alpha = ((edgeDist / 0.16f).coerceIn(0.22f, 1f) * 255f).toInt()
+
+                val tw = dpf(if (major) 1.5f else 1f)
+                val th = dpf(if (major) 12f else 6f)
+                val ty = dpf(if (major) 3f else 8f)
+
+                val baseColor = when {
+                    passed && major -> Color.parseColor("#1677FF")
+                    passed -> Color.parseColor("#79BCFF")
+                    major -> Color.parseColor("#BAC6D6")
+                    else -> Color.parseColor("#DAE2EC")
+                }
+                tickPaint.color = baseColor
+                tickPaint.alpha = alpha
+                rect.set(tx - tw * 0.5f, ty, tx + tw * 0.5f, ty + th)
+                canvas.drawRoundRect(rect, tw * 0.5f, tw * 0.5f, tickPaint)
+            }
+
+            // Optical Liquid-Glass Bead Thumb + soft two-layer transmitted shadow
+            val thumbR = dpf(if (isDragging) 10.5f else 9f)
+            val glowAlpha = if (isPlaying || isDragging) 56 else 28
+            glowPaint.color = Color.argb(glowAlpha, 22, 119, 255)
+            canvas.drawCircle(thumbX, trackY + dpf(2f), thumbR + dpf(3.5f), glowPaint)
+            glowPaint.color = Color.argb(18, 15, 23, 42)
+            canvas.drawCircle(thumbX, trackY + dpf(1f), thumbR + dpf(1.2f), glowPaint)
+
+            thumbFillPaint.shader = LinearGradient(
+                thumbX - thumbR, trackY - thumbR, thumbX + thumbR, trackY + thumbR,
+                Color.WHITE, Color.parseColor("#E4F2FF"),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(thumbX, trackY, thumbR, thumbFillPaint)
+
+            thumbRimPaint.color = Color.parseColor(if (isPlaying || isDragging) "#1677FF" else "#74B9FF")
+            canvas.drawCircle(thumbX, trackY, thumbR - dpf(0.75f), thumbRimPaint)
+
+            canvas.drawCircle(thumbX, trackY, dpf(3f), thumbDotPaint)
+        }
+    }
+
     private inner class PlayerCardHolder(private val targetId: String) {
         val root: LinearLayout
         private val platformBadge: TextView
         private val nameText: TextView
-        private val subTagBadge: TextView
+        private val peerDot: View
+        private val subTagText: TextView
         private val appBadge: TextView
+        private val statusDot: View
         private val trackText: TextView
-        private val seekBar: SeekBar
+        private val scrubber: VernierScrubberView
         private val posText: TextView
         private val durText: TextView
         private val toggleBtn: Button
 
         private var lastPlayer = PlayerState()
-        private var isDragging = false
 
         init {
             root = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-                background = roundedBg("#162036", 16, "#24334F")
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                background = roundedBg("#FFFFFF", 18, "#E6ECF4")
+                elevation = dpf(2f)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(12)
+                    bottomMargin = dp(14)
                 }
             }
 
@@ -423,18 +713,20 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
+                    bottomMargin = dp(10)
                 }
             }
             platformBadge = TextView(this@MainActivity).apply {
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
-                setPadding(dp(8), dp(3), dp(8), dp(3))
+                setTextColor(Color.parseColor("#3D4858"))
+                background = roundedBg("#F2F5F9", 7, "#E5EBF2")
+                setPadding(dp(8), dp(2), dp(8), dp(2))
             }
             nameText = TextView(this@MainActivity).apply {
                 textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextColor(Color.parseColor("#111418"))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -442,96 +734,136 @@ class MainActivity : Activity() {
                     marginEnd = dp(6)
                 }
             }
-            subTagBadge = TextView(this@MainActivity).apply {
+
+            val subTagPill = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#F5F7FA", 6)
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+            }
+            peerDot = View(this@MainActivity).apply {
+                background = roundedBg("#1677FF", 3)
+                layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply { marginEnd = dp(5) }
+            }
+            subTagText = TextView(this@MainActivity).apply {
                 textSize = 10f
                 typeface = Typeface.MONOSPACE
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setTextColor(Color.parseColor("#647082"))
             }
+            subTagPill.addView(peerDot)
+            subTagPill.addView(subTagText)
+
             appBadge = TextView(this@MainActivity).apply {
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#FACC15"))
-                background = roundedBg("#2E2A16", 6)
+                setTextColor(Color.parseColor("#1261D9"))
+                background = roundedBg("#EEF6FF", 7, "#D4E8FF")
                 setPadding(dp(8), dp(2), dp(8), dp(2))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = dp(6)
                 }
             }
             topRow.addView(platformBadge)
             topRow.addView(nameText)
-            topRow.addView(subTagBadge)
+            topRow.addView(subTagPill)
             topRow.addView(appBadge)
             root.addView(topRow)
 
-            trackText = TextView(this@MainActivity).apply {
-                textSize = 13f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+            val trackRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(8)
                 }
             }
-            root.addView(trackText)
-
-            seekBar = SeekBar(this@MainActivity).apply {
-                max = 300
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                        if (fromUser) posText.text = FormatUtil.formatSeconds(progress.toDouble())
-                    }
-                    override fun onStartTrackingTouch(sb: SeekBar?) { isDragging = true }
-                    override fun onStopTrackingTouch(sb: SeekBar?) {
-                        isDragging = false
-                        SyncEngine.sendCommand(targetId, "seek", (sb?.progress ?: 0).toDouble())
-                    }
-                })
+            statusDot = View(this@MainActivity).apply {
+                background = roundedBg("#CBD5E1", 4)
+                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
             }
-            root.addView(seekBar)
+            trackText = TextView(this@MainActivity).apply {
+                textSize = 13.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            trackRow.addView(statusDot)
+            trackRow.addView(trackText)
+            root.addView(trackRow)
+
+            // Control 1: Precision Vernier Scrubber (seek + start playback)
+            scrubber = VernierScrubberView(
+                this@MainActivity,
+                onPreview = { sec ->
+                    posText.text = FormatUtil.formatSeconds(sec)
+                    posText.setTextColor(Color.parseColor("#1677FF"))
+                },
+                onCommit = { sec ->
+                    SyncEngine.sendCommand(targetId, "seek", sec)
+                }
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(2)
+                }
+            }
+            root.addView(scrubber)
 
             val timeRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(10)
+                    bottomMargin = dp(12)
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
                 }
             }
             posText = TextView(this@MainActivity).apply {
-                textSize = 11f
+                textSize = 11.5f
                 typeface = Typeface.MONOSPACE
-                setTextColor(Color.parseColor("#94A3B8"))
+                fontFeatureSettings = "tnum"
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(Color.parseColor("#5C6776"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             durText = TextView(this@MainActivity).apply {
-                textSize = 11f
+                textSize = 11.5f
                 typeface = Typeface.MONOSPACE
-                setTextColor(Color.parseColor("#94A3B8"))
+                fontFeatureSettings = "tnum"
+                setTextColor(Color.parseColor("#94A0B0"))
             }
             timeRow.addView(posText)
             timeRow.addView(durText)
             root.addView(timeRow)
 
+            // Controls 2, 3, 4: Previous, Play/Pause, Next (Strictly ONLY 4 controls total!)
             val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
             val prevBtn = Button(this@MainActivity).apply {
                 text = "⏮ 上一章"
                 textSize = 13f
-                setTextColor(Color.WHITE)
-                background = roundedBg("#24334E", 10)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#111418"))
+                background = roundedBg("#F3F6FA", 12, "#E4EAF2")
+                stylePillButton(this)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
                 setOnClickListener { SyncEngine.sendCommand(targetId, "prev", 0.0) }
             }
             toggleBtn = Button(this@MainActivity).apply {
                 text = "▶ 播放"
-                textSize = 14f
+                textSize = 13.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                background = roundedBg("#3B82F6", 10)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(8) }
+                background = roundedBg("#111418", 12)
+                stylePillButton(this)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.18f).apply { marginEnd = dp(8) }
                 setOnClickListener { SyncEngine.sendCommand(targetId, "toggle", 0.0) }
             }
             val nextBtn = Button(this@MainActivity).apply {
-                text = "⏭ 下一章"
+                text = "下一章 ⏭"
                 textSize = 13f
-                setTextColor(Color.WHITE)
-                background = roundedBg("#24334E", 10)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#111418"))
+                background = roundedBg("#F3F6FA", 12, "#E4EAF2")
+                stylePillButton(this)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener { SyncEngine.sendCommand(targetId, "next", 0.0) }
             }
@@ -544,15 +876,11 @@ class MainActivity : Activity() {
         fun update(item: CardData, nowMs: Long) {
             lastPlayer = item.player
             platformBadge.text = FormatUtil.platformDisplayName(item.platform)
-            val (bg, fg) = platformColors(item.platform)
-            platformBadge.background = roundedBg(bg, 7)
-            platformBadge.setTextColor(Color.parseColor(fg))
-
             nameText.text = item.name
-            subTagBadge.text = item.subTag
+
             val isSelf = item.subTag == "本机"
-            subTagBadge.background = roundedBg(if (isSelf) "#222E44" else "#143C33", 6)
-            subTagBadge.setTextColor(Color.parseColor(if (isSelf) "#94A3B8" else "#34D399"))
+            peerDot.visibility = if (isSelf) View.GONE else View.VISIBLE
+            subTagText.text = item.subTag
 
             if (item.player.appName.isNotBlank()) {
                 appBadge.text = item.player.appName
@@ -561,23 +889,26 @@ class MainActivity : Activity() {
                 appBadge.visibility = View.GONE
             }
 
-            trackText.text = (if (item.player.isPlaying) "● " else "○ ") + item.player.displayTrackLine()
-            trackText.setTextColor(Color.parseColor(if (item.player.hasMedia) "#E2E8F0" else "#64748B"))
+            statusDot.background = roundedBg(if (item.player.isPlaying) "#1677FF" else "#CBD5E1", 4)
+            trackText.text = item.player.displayTrackLine()
+            trackText.setTextColor(Color.parseColor(if (item.player.hasMedia) "#111418" else "#94A0B0"))
 
             toggleBtn.text = if (item.player.isPlaying) "⏸ 暂停" else "▶ 播放"
-            toggleBtn.background = roundedBg(if (item.player.isPlaying) "#10B981" else "#3B82F6", 10)
-            root.background = roundedBg("#162036", 16, if (item.player.isPlaying) "#10B981" else "#24334F")
+            toggleBtn.background = if (item.player.isPlaying) cobaltGradientBg(12) else roundedBg("#111418", 12)
+
+            root.background = roundedBg("#FFFFFF", 18, if (item.player.isPlaying) "#94C8FF" else "#E6ECF4", if (item.player.isPlaying) 1.2f else 1f)
+            root.elevation = dpf(if (item.player.isPlaying) 4.5f else 2f)
 
             tickTimeline(nowMs)
         }
 
         fun tickTimeline(nowMs: Long) {
-            if (isDragging) return
-            val maxDur = max(1, (if (lastPlayer.duration > 0) lastPlayer.duration else 300.0).toInt())
-            val pos = min(maxDur, lastPlayer.livePosition(nowMs).toInt())
-            seekBar.max = maxDur
-            seekBar.progress = pos
-            posText.text = FormatUtil.formatSeconds(pos.toDouble())
+            if (scrubber.isDragging) return
+            val maxDur = max(1.0, if (lastPlayer.duration > 0) lastPlayer.duration else 300.0)
+            val pos = min(maxDur, lastPlayer.livePosition(nowMs))
+            scrubber.setState(pos, maxDur, lastPlayer.isPlaying)
+            posText.text = FormatUtil.formatSeconds(pos)
+            posText.setTextColor(Color.parseColor(if (lastPlayer.isPlaying) "#1677FF" else "#5C6776"))
             durText.text = if (lastPlayer.duration > 0) FormatUtil.formatSeconds(lastPlayer.duration) else "--:--"
         }
     }

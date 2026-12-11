@@ -203,29 +203,28 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v3.0.0-alpha.1
+      - name: Create or update Pre-release v3.1.0-alpha.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v3.0.0-alpha.1"
+          TAG="v3.1.0-alpha.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.0.0-alpha.1（LocalSend 极简直连 + 开机自启版）
+          ## 四端局域网媒体控制器 v3.1.0-alpha.1（定稿光学留白 UI + 全新液态玻璃表盘图标）
 
-          - **彻底改为 LocalSend 逻辑（零房间、零匹配码、纯局域网直连）**：
-            - 打开软件即可直接看到同一 Wi-Fi / 局域网内所有在线设备播放器卡片，发现即控制；
-            - 采用与 LocalSend 相同的 **UDP 组播 (`224.0.0.167:53318`) + 并发 `/24` 网段 HTTP 扫描 + 双向 HTTP 寄存器同步（含单向防火墙指令捎带）+ 手动 IP 直连**，不依赖任何公网中继服务器，毫秒级直连；
-          - **新增全平台原生开机自启**：
-            - **Windows**：勾选「开机自动启动」写入当前用户 `HKCU\...\Run`（免管理员权限），开机静默驻留系统托盘；
-            - **macOS**：开启「开机自启」自动写入 `~/Library/LaunchAgents`，开机静默驻留顶部菜单栏；
-            - **Android**：勾选「开机自启」通过 `BOOT_COMPLETED` 自动拉起后台同步服务；
-            - **iOS**：保持 `UIBackgroundModes = audio` 后台保活与喜马拉雅音频检测。
+          - **全新「定稿光学留白」小清新界面（参考 dinggao.design 设计规范）**：
+            - 彻底告别深色 AI 紫蓝渐变，全四端（Windows / macOS / Android / iOS）统一采用纯白 `#FFFFFF` / 瓷白 `#F7F9FC` 舞台 + 克制单强调色（冰蓝到钴蓝 `#1677FF`）+ 极简黑白主操作；
+            - **精密游标刻度进度条**：参照实体游标卡尺与调音台推子，41 根高密度刻度逢 5 加长加亮、两端平滑渐隐，已播放区域钴蓝点亮，搭配折射感液态玻璃圆形推钮与等宽不抖动时间戳；
+            - **两层克制立体阴影**：静息柔和中性环境影，正在播放时切换冷色冰蓝透射影与细腻边框聚焦；
+          - **全新四端应用图标（`.ico` / `.icns` / Android `mipmap` / iOS `1024px`）**：
+            - 苹果超椭圆瓷白底盘 + 36 格精密声学表盘刻度（右上角钴蓝发射弧）+ 中央液态玻璃钴蓝播放透镜；
+          - **完整保留 v3.0 LocalSend 极简直连逻辑与开机静默自启**。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.0.0-alpha.1 (LocalSend 极简直连 + 开机自启版)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.1.0-alpha.1 (光学留白 UI + 液态玻璃图标版)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
               release-assets/LanMediaController-macOS.dmg \
               release-assets/LanMediaController-Windows-Portable.exe \
@@ -237,7 +236,7 @@ jobs:
               release-assets/LanMediaController-Windows-Portable.exe \
               release-assets/LanMediaController-Android.apk \
               --repo "${{ github.repository }}" \
-              --title "v3.0.0-alpha.1 (LocalSend 极简直连 + 开机自启版)" \
+              --title "v3.1.0-alpha.1 (光学留白 UI + 液态玻璃图标版)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

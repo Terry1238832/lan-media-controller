@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using LanMediaController.Models;
@@ -148,13 +149,13 @@ public partial class MainWindow : Window
     private void RefreshUI()
     {
         LanNameText.Text = _engine.DisplayedLanName;
-        ScanBtn.Content = _engine.IsScanning ? "正在扫描局域网设备..." : "🔄 扫描附近设备";
-        ScanBtn.Background = BrushFromHex(_engine.IsScanning ? "#1D4ED8" : "#3B82F6");
+        ScanBtn.Content = _engine.IsScanning ? "正在扫描局域网..." : "扫描附近设备";
+        ScanBtn.Background = _engine.IsScanning ? CobaltGradientBrush() : BrushFromHex("#111418");
 
         var peers = _engine.GetNearbyPeersSnapshot();
         DeviceCountText.Text = peers.Count > 0
-            ? $"已发现 {peers.Count} 台附近设备（共 {1 + peers.Count} 台）"
-            : "本机 + 0 台附近设备";
+            ? $"在线 {1 + peers.Count} 台（含 {peers.Count} 台附近设备）"
+            : "本机 · 0 台附近设备";
 
         var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player)>
         {
@@ -181,7 +182,8 @@ public partial class MainWindow : Window
             {
                 var targetId = item.id;
                 card = new PlayerCardWidget(
-                    (Style)FindResource("DarkButtonStyle"),
+                    (Style)FindResource("LightPillButtonStyle"),
+                    (Style)FindResource("ObsidianButtonStyle"),
                     (action, pos) => _engine.SendCommand(targetId, action, pos));
                 _cards[targetId] = card;
                 PlayersContainer.Children.Add(card.Root);
@@ -197,135 +199,426 @@ public partial class MainWindow : Window
             card.TickTimeline(now);
     }
 
-    internal static (string bg, string fg) PlatformColors(string platform) => platform.ToLowerInvariant() switch
+    internal static System.Windows.Media.Color ColorFromHex(string hex)
     {
-        "windows" => ("#1E3A5F", "#60A5FA"),
-        "macos" => ("#332152", "#C084FC"),
-        "ios" => ("#4C1D3D", "#F472B6"),
-        "android" => ("#143C33", "#34D399"),
-        _ => ("#1E293B", "#CBD5E1")
-    };
+        return System.Windows.Media.ColorConverter.ConvertFromString(hex) is System.Windows.Media.Color c
+            ? c
+            : Colors.White;
+    }
 
     internal static SolidColorBrush BrushFromHex(string hex)
     {
-        var converted = new BrushConverter().ConvertFromString(hex) as SolidColorBrush;
-        return converted ?? new SolidColorBrush(Colors.White);
+        return new SolidColorBrush(ColorFromHex(hex));
+    }
+
+    internal static LinearGradientBrush CobaltGradientBrush()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new System.Windows.Point(0, 0),
+            EndPoint = new System.Windows.Point(1, 1)
+        };
+        brush.GradientStops.Add(new GradientStop(ColorFromHex("#2D96FF"), 0.0));
+        brush.GradientStops.Add(new GradientStop(ColorFromHex("#1264EB"), 1.0));
+        return brush;
+    }
+}
+
+/// <summary>
+/// Dinggao-inspired Precision Vernier Caliper Scrubber with rhythmic every-5th-tick hierarchy,
+/// smooth edge alpha fade-out, cobalt focus illumination, and optical liquid-glass bead thumb.
+/// </summary>
+internal sealed class VernierScrubber : Grid
+{
+    private const int TickCount = 41;
+    private readonly Canvas _canvas = new() { Height = 30, Background = System.Windows.Media.Brushes.Transparent };
+    private readonly Border _trackBg;
+    private readonly Border _trackFill;
+    private readonly List<System.Windows.Shapes.Rectangle> _ticks = new(TickCount);
+    private readonly Border _thumb;
+    private readonly DropShadowEffect _thumbShadow;
+
+    private double _maximum = 300.0;
+    private double _value = 0.0;
+    private bool _isPlaying = false;
+    private bool _isDragging = false;
+
+    public event Action<double>? PreviewValueChanged;
+    public event Action<double>? SeekCommitted;
+
+    public bool IsDragging => _isDragging;
+
+    public VernierScrubber()
+    {
+        Height = 30;
+        Cursor = System.Windows.Input.Cursors.Hand;
+        ClipToBounds = false;
+
+        _trackBg = new Border
+        {
+            Height = 3,
+            CornerRadius = new CornerRadius(1.5),
+            Background = MainWindow.BrushFromHex("#E8EEF6"),
+            IsHitTestVisible = false
+        };
+        _trackFill = new Border
+        {
+            Height = 3,
+            CornerRadius = new CornerRadius(1.5),
+            Background = MainWindow.CobaltGradientBrush(),
+            IsHitTestVisible = false
+        };
+
+        _canvas.Children.Add(_trackBg);
+        _canvas.Children.Add(_trackFill);
+
+        for (int i = 0; i < TickCount; i++)
+        {
+            bool major = (i % 5 == 0);
+            var rect = new System.Windows.Shapes.Rectangle
+            {
+                Width = major ? 1.5 : 1.0,
+                Height = major ? 12.0 : 6.0,
+                RadiusX = 0.75,
+                RadiusY = 0.75,
+                IsHitTestVisible = false
+            };
+            _ticks.Add(rect);
+            _canvas.Children.Add(rect);
+        }
+
+        // Optical Liquid-Glass Lens Thumb
+        var thumbFill = new LinearGradientBrush
+        {
+            StartPoint = new System.Windows.Point(0, 0),
+            EndPoint = new System.Windows.Point(1, 1)
+        };
+        thumbFill.GradientStops.Add(new GradientStop(MainWindow.ColorFromHex("#FFFFFF"), 0.0));
+        thumbFill.GradientStops.Add(new GradientStop(MainWindow.ColorFromHex("#E4F2FF"), 1.0));
+
+        _thumbShadow = new DropShadowEffect
+        {
+            Color = MainWindow.ColorFromHex("#1677FF"),
+            BlurRadius = 10,
+            ShadowDepth = 2,
+            Direction = 270,
+            Opacity = 0.28
+        };
+
+        var innerDot = new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = MainWindow.BrushFromHex("#1677FF"),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+            VerticalAlignment = System.Windows.VerticalAlignment.Center
+        };
+
+        _thumb = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Background = thumbFill,
+            BorderBrush = MainWindow.BrushFromHex("#4AA8FF"),
+            BorderThickness = new Thickness(1.5),
+            Effect = _thumbShadow,
+            Child = innerDot,
+            IsHitTestVisible = false
+        };
+        _canvas.Children.Add(_thumb);
+
+        Children.Add(_canvas);
+
+        SizeChanged += (_, _) => Redraw();
+        MouseLeftButtonDown += OnMouseDown;
+        MouseMove += OnMouseMove;
+        MouseLeftButtonUp += OnMouseUp;
+        LostMouseCapture += (_, _) =>
+        {
+            if (_isDragging)
+            {
+                _isDragging = false;
+                SeekCommitted?.Invoke(_value);
+            }
+        };
+    }
+
+    public void SetState(double value, double maximum, bool isPlaying)
+    {
+        _maximum = Math.Max(1.0, maximum);
+        _isPlaying = isPlaying;
+        if (!_isDragging)
+            _value = Math.Clamp(value, 0.0, _maximum);
+        Redraw();
+    }
+
+    private void OnMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _isDragging = true;
+        CaptureMouse();
+        UpdateFromPointer(e.GetPosition(_canvas).X);
+        e.Handled = true;
+    }
+
+    private void OnMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_isDragging) return;
+        UpdateFromPointer(e.GetPosition(_canvas).X);
+    }
+
+    private void OnMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDragging) return;
+        UpdateFromPointer(e.GetPosition(_canvas).X);
+        _isDragging = false;
+        ReleaseMouseCapture();
+        SeekCommitted?.Invoke(_value);
+        e.Handled = true;
+    }
+
+    private void UpdateFromPointer(double x)
+    {
+        double pad = 9.0;
+        double usable = Math.Max(1.0, _canvas.ActualWidth - pad * 2.0);
+        double ratio = Math.Clamp((x - pad) / usable, 0.0, 1.0);
+        _value = ratio * _maximum;
+        Redraw();
+        PreviewValueChanged?.Invoke(_value);
+    }
+
+    private void Redraw()
+    {
+        double w = _canvas.ActualWidth;
+        if (w <= 20) return;
+
+        double pad = 9.0;
+        double usable = Math.Max(1.0, w - pad * 2.0);
+        double ratio = Math.Clamp(_value / _maximum, 0.0, 1.0);
+        double thumbX = pad + ratio * usable;
+
+        double trackY = 18.0;
+        _trackBg.Width = usable;
+        Canvas.SetLeft(_trackBg, pad);
+        Canvas.SetTop(_trackBg, trackY);
+
+        _trackFill.Width = Math.Max(0.0, ratio * usable);
+        Canvas.SetLeft(_trackFill, pad);
+        Canvas.SetTop(_trackFill, trackY);
+
+        var activeMajor = MainWindow.BrushFromHex("#1677FF");
+        var activeMinor = MainWindow.BrushFromHex("#79BCFF");
+        var idleMajor = MainWindow.BrushFromHex("#BAC6D6");
+        var idleMinor = MainWindow.BrushFromHex("#DAE2EC");
+
+        for (int i = 0; i < TickCount; i++)
+        {
+            double frac = (double)i / (TickCount - 1);
+            double tx = pad + frac * usable;
+            bool major = (i % 5 == 0);
+            bool passed = frac <= ratio + 0.004;
+
+            // Smooth alpha fade-out at both ends (Dinggao rhythmic rule)
+            double edgeDist = Math.Min(frac, 1.0 - frac);
+            double edgeAlpha = Math.Clamp(edgeDist / 0.16, 0.22, 1.0);
+
+            var rect = _ticks[i];
+            rect.Fill = passed ? (major ? activeMajor : activeMinor) : (major ? idleMajor : idleMinor);
+            rect.Opacity = edgeAlpha;
+            Canvas.SetLeft(rect, tx - rect.Width * 0.5);
+            Canvas.SetTop(rect, major ? 3.0 : 8.0);
+        }
+
+        double thumbSize = _isDragging ? 20.0 : 18.0;
+        _thumb.Width = thumbSize;
+        _thumb.Height = thumbSize;
+        _thumb.CornerRadius = new CornerRadius(thumbSize * 0.5);
+        _thumb.BorderBrush = MainWindow.BrushFromHex(_isPlaying || _isDragging ? "#1677FF" : "#8CC4FF");
+        _thumbShadow.Opacity = (_isPlaying || _isDragging) ? 0.34 : 0.16;
+
+        Canvas.SetLeft(_thumb, thumbX - thumbSize * 0.5);
+        Canvas.SetTop(_thumb, trackY + 1.5 - thumbSize * 0.5);
     }
 }
 
 internal sealed class PlayerCardWidget
 {
     public Border Root { get; }
-    private readonly Border _platformBadge;
+    private readonly DropShadowEffect _cardShadow;
     private readonly TextBlock _platformText;
     private readonly TextBlock _deviceNameText;
-    private readonly Border _subTagBadge;
+    private readonly Ellipse _peerLiveDot;
     private readonly TextBlock _subTagText;
     private readonly Border _appBadge;
     private readonly TextBlock _appText;
     private readonly Ellipse _statusDot;
     private readonly TextBlock _trackText;
-    private readonly Slider _slider;
+    private readonly VernierScrubber _scrubber;
     private readonly TextBlock _posText;
     private readonly TextBlock _durText;
     private readonly System.Windows.Controls.Button _toggleBtn;
 
     private PlayerState _lastPlayer = new();
-    private bool _isDragging;
 
-    public PlayerCardWidget(Style buttonStyle, Action<string, double> onCommand)
+    public PlayerCardWidget(Style lightPillStyle, Style obsidianStyle, Action<string, double> onCommand)
     {
-        _platformText = new TextBlock { FontSize = 11, FontWeight = FontWeights.Bold };
-        _platformBadge = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 3, 9, 3), Margin = new Thickness(0, 0, 8, 0), Child = _platformText };
+        _platformText = new TextBlock
+        {
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = MainWindow.BrushFromHex("#3D4858")
+        };
+        var platformBadge = new Border
+        {
+            Background = MainWindow.BrushFromHex("#F2F5F9"),
+            BorderBrush = MainWindow.BrushFromHex("#E5EBF2"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Margin = new Thickness(0, 0, 8, 0),
+            Child = _platformText
+        };
 
         _deviceNameText = new TextBlock
         {
             FontSize = 15,
             FontWeight = FontWeights.Bold,
-            Foreground = MainWindow.BrushFromHex("#F8FAFC"),
+            Foreground = MainWindow.BrushFromHex("#111418"),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        _subTagText = new TextBlock { FontSize = 10, FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontWeight = FontWeights.SemiBold };
-        _subTagBadge = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = _subTagText };
+        _peerLiveDot = new Ellipse
+        {
+            Width = 5.5,
+            Height = 5.5,
+            Fill = MainWindow.BrushFromHex("#1677FF"),
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _subTagText = new TextBlock
+        {
+            FontSize = 10.5,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontWeight = FontWeights.Medium,
+            Foreground = MainWindow.BrushFromHex("#647082"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var subTagContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+        subTagContent.Children.Add(_peerLiveDot);
+        subTagContent.Children.Add(_subTagText);
 
-        _appText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = MainWindow.BrushFromHex("#FACC15") };
-        _appBadge = new Border { Background = MainWindow.BrushFromHex("#2E2A16"), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 3, 8, 3), HorizontalAlignment = System.Windows.HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Child = _appText };
+        var subTagBadge = new Border
+        {
+            Background = MainWindow.BrushFromHex("#F5F7FA"),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 2.5, 7, 2.5),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = subTagContent
+        };
 
-        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        _appText = new TextBlock
+        {
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = MainWindow.BrushFromHex("#1261D9")
+        };
+        _appBadge = new Border
+        {
+            Background = MainWindow.BrushFromHex("#EEF6FF"),
+            BorderBrush = MainWindow.BrushFromHex("#D4E8FF"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            Margin = new Thickness(6, 0, 0, 0),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = _appText
+        };
+
+        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        Grid.SetColumn(_platformBadge, 0);
+        Grid.SetColumn(platformBadge, 0);
         Grid.SetColumn(_deviceNameText, 1);
-        Grid.SetColumn(_subTagBadge, 2);
+        Grid.SetColumn(subTagBadge, 2);
         Grid.SetColumn(_appBadge, 3);
-        topGrid.Children.Add(_platformBadge);
+        topGrid.Children.Add(platformBadge);
         topGrid.Children.Add(_deviceNameText);
-        topGrid.Children.Add(_subTagBadge);
+        topGrid.Children.Add(subTagBadge);
         topGrid.Children.Add(_appBadge);
 
-        _statusDot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
-        _trackText = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        _statusDot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        _trackText = new TextBlock { FontSize = 13.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         var trackRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(_statusDot, Dock.Left);
         trackRow.Children.Add(_statusDot);
         trackRow.Children.Add(_trackText);
 
-        // Control 1: Progress Bar (Seek + Start Playing)
-        _slider = new Slider
+        // Control 1: Precision Vernier Progress Scrubber (Seek + Start Playing)
+        _scrubber = new VernierScrubber { Margin = new Thickness(0, 2, 0, 4) };
+        _scrubber.PreviewValueChanged += val =>
         {
-            Minimum = 0,
-            Maximum = 300,
-            IsMoveToPointEnabled = true,
-            Margin = new Thickness(0, 0, 0, 4)
+            _posText.Text = ProtocolJson.FormatSeconds(val);
+            _posText.Foreground = MainWindow.BrushFromHex("#1677FF");
         };
-        _slider.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => _isDragging = true));
-        _slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
+        _scrubber.SeekCommitted += val =>
         {
-            if (_isDragging)
-            {
-                _isDragging = false;
-                onCommand("seek", _slider.Value);
-            }
-        }));
-        _slider.PreviewMouseLeftButtonDown += (_, _) => _isDragging = true;
-        _slider.PreviewMouseLeftButtonUp += (_, _) =>
-        {
-            if (_isDragging)
-            {
-                _isDragging = false;
-                onCommand("seek", _slider.Value);
-            }
-        };
-        _slider.ValueChanged += (_, _) =>
-        {
-            if (_isDragging)
-                _posText.Text = ProtocolJson.FormatSeconds(_slider.Value);
+            _posText.Foreground = MainWindow.BrushFromHex("#5C6776");
+            onCommand("seek", val);
         };
 
-        _posText = new TextBlock { FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 11, Foreground = MainWindow.BrushFromHex("#94A3B8") };
-        _durText = new TextBlock { FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontSize = 11, Foreground = MainWindow.BrushFromHex("#94A3B8"), HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
-        var timeGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        _posText = new TextBlock
+        {
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = MainWindow.BrushFromHex("#5C6776")
+        };
+        _durText = new TextBlock
+        {
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 11.5,
+            Foreground = MainWindow.BrushFromHex("#94A0B0"),
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+        var timeGrid = new Grid { Margin = new Thickness(2, 0, 2, 14) };
         timeGrid.Children.Add(_posText);
         timeGrid.Children.Add(_durText);
 
-        // Controls 2, 3, 4: Previous, Play/Pause, Next (ONLY 4 controls total!)
-        var prevBtn = new System.Windows.Controls.Button { Content = "⏮ 上一章", Style = buttonStyle, Background = MainWindow.BrushFromHex("#24334E"), Margin = new Thickness(0, 0, 8, 0) };
+        // Controls 2, 3, 4: Previous, Play/Pause, Next (Strictly ONLY 4 controls total!)
+        var prevBtn = new System.Windows.Controls.Button
+        {
+            Content = "⏮  上一章",
+            Style = lightPillStyle,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
         prevBtn.Click += (_, _) => onCommand("prev", 0);
 
-        _toggleBtn = new System.Windows.Controls.Button { Content = "▶ 播放", Style = buttonStyle, Background = MainWindow.BrushFromHex("#3B82F6"), FontSize = 14, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 8, 0) };
+        _toggleBtn = new System.Windows.Controls.Button
+        {
+            Content = "▶  播放",
+            Style = obsidianStyle,
+            FontSize = 13.5,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
         _toggleBtn.Click += (_, _) => onCommand("toggle", 0);
 
-        var nextBtn = new System.Windows.Controls.Button { Content = "⏭ 下一章", Style = buttonStyle, Background = MainWindow.BrushFromHex("#24334E") };
+        var nextBtn = new System.Windows.Controls.Button
+        {
+            Content = "下一章  ⏭",
+            Style = lightPillStyle
+        };
         nextBtn.Click += (_, _) => onCommand("next", 0);
 
         var btnGrid = new Grid();
         btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
+        btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.18, GridUnitType.Star) });
         btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(prevBtn, 0);
         Grid.SetColumn(_toggleBtn, 1);
@@ -337,18 +630,28 @@ internal sealed class PlayerCardWidget
         var body = new StackPanel();
         body.Children.Add(topGrid);
         body.Children.Add(trackRow);
-        body.Children.Add(_slider);
+        body.Children.Add(_scrubber);
         body.Children.Add(timeGrid);
         body.Children.Add(btnGrid);
 
+        _cardShadow = new DropShadowEffect
+        {
+            Color = MainWindow.ColorFromHex("#0F172A"),
+            BlurRadius = 16,
+            ShadowDepth = 3,
+            Direction = 270,
+            Opacity = 0.05
+        };
+
         Root = new Border
         {
-            Background = MainWindow.BrushFromHex("#162036"),
-            BorderBrush = MainWindow.BrushFromHex("#24334F"),
-            BorderThickness = new Thickness(1.2),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(16),
-            Margin = new Thickness(0, 0, 0, 12),
+            Background = MainWindow.BrushFromHex("#FFFFFF"),
+            BorderBrush = MainWindow.BrushFromHex("#E6ECF4"),
+            BorderThickness = new Thickness(1.1),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(18),
+            Margin = new Thickness(0, 0, 0, 14),
+            Effect = _cardShadow,
             Child = body
         };
     }
@@ -358,16 +661,11 @@ internal sealed class PlayerCardWidget
         _lastPlayer = player.Clone();
 
         _platformText.Text = ProtocolJson.PlatformDisplayName(platform);
-        var (badgeBg, badgeFg) = MainWindow.PlatformColors(platform);
-        _platformBadge.Background = MainWindow.BrushFromHex(badgeBg);
-        _platformText.Foreground = MainWindow.BrushFromHex(badgeFg);
-
         _deviceNameText.Text = deviceName;
 
-        _subTagText.Text = subTag;
         bool isSelf = subTag == "本机";
-        _subTagBadge.Background = MainWindow.BrushFromHex(isSelf ? "#222E44" : "#143C33");
-        _subTagText.Foreground = MainWindow.BrushFromHex(isSelf ? "#94A3B8" : "#34D399");
+        _peerLiveDot.Visibility = isSelf ? Visibility.Collapsed : Visibility.Visible;
+        _subTagText.Text = subTag;
 
         if (!string.IsNullOrWhiteSpace(player.AppName))
         {
@@ -379,25 +677,30 @@ internal sealed class PlayerCardWidget
             _appBadge.Visibility = Visibility.Collapsed;
         }
 
-        _statusDot.Fill = MainWindow.BrushFromHex(player.IsPlaying ? "#10B981" : "#64748B");
+        _statusDot.Fill = MainWindow.BrushFromHex(player.IsPlaying ? "#1677FF" : "#CBD5E1");
         _trackText.Text = player.DisplayTrackLine();
-        _trackText.Foreground = MainWindow.BrushFromHex(player.HasMedia ? "#E2E8F0" : "#64748B");
+        _trackText.Foreground = MainWindow.BrushFromHex(player.HasMedia ? "#1E293B" : "#94A0B0");
 
-        _toggleBtn.Content = player.IsPlaying ? "⏸ 暂停" : "▶ 播放";
-        _toggleBtn.Background = MainWindow.BrushFromHex(player.IsPlaying ? "#10B981" : "#3B82F6");
-        Root.BorderBrush = MainWindow.BrushFromHex(player.IsPlaying ? "#10B981" : "#24334F");
+        _toggleBtn.Content = player.IsPlaying ? "⏸  暂停" : "▶  播放";
+        _toggleBtn.Background = player.IsPlaying ? MainWindow.CobaltGradientBrush() : MainWindow.BrushFromHex("#111418");
+
+        // Active playing card receives Dinggao subtle cool ice-blue transmitted shadow & crisp hairline
+        Root.BorderBrush = MainWindow.BrushFromHex(player.IsPlaying ? "#94C8FF" : "#E6ECF4");
+        _cardShadow.Color = MainWindow.ColorFromHex(player.IsPlaying ? "#1677FF" : "#0F172A");
+        _cardShadow.Opacity = player.IsPlaying ? 0.11 : 0.05;
+        _cardShadow.BlurRadius = player.IsPlaying ? 20 : 16;
 
         TickTimeline(nowMs);
     }
 
     public void TickTimeline(long nowMs)
     {
-        if (_isDragging) return;
+        if (_scrubber.IsDragging) return;
         var maxDur = Math.Max(1.0, _lastPlayer.Duration > 0 ? _lastPlayer.Duration : 300.0);
         var pos = Math.Min(maxDur, _lastPlayer.LivePosition(nowMs));
-        _slider.Maximum = maxDur;
-        _slider.Value = pos;
+        _scrubber.SetState(pos, maxDur, _lastPlayer.IsPlaying);
         _posText.Text = ProtocolJson.FormatSeconds(pos);
+        _posText.Foreground = MainWindow.BrushFromHex(_lastPlayer.IsPlaying ? "#1677FF" : "#5C6776");
         _durText.Text = _lastPlayer.Duration > 0 ? ProtocolJson.FormatSeconds(_lastPlayer.Duration) : "--:--";
     }
 }
