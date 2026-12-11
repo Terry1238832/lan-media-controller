@@ -4,11 +4,15 @@ import AppKit
 final class MacMediaController {
     private let queue = DispatchQueue(label: "com.local.lanmediacontroller.macmedia", qos: .userInitiated)
     private var streamProcess: Process?
+    private var scriptPollTimer: DispatchSourceTimer?
     private var lineBuffer = Data()
     private var stopped = false
-    private var currentState = PlayerState()
 
-    var onStateChanged: ((PlayerState) -> Void)?
+    private var mediaRemoteState = PlayerState()
+    private var extraScriptStates: [String: PlayerState] = [:]
+    private var blockedScriptBundles: Set<String> = []
+
+    var onStateChanged: ((PlayerState, [PlayerState]) -> Void)?
 
     private var adapterScriptPath: String? {
         guard let resURL = Bundle.main.resourceURL else { return nil }
@@ -28,6 +32,7 @@ final class MacMediaController {
             self.stopped = false
             self.fetchInitialSnapshot()
             self.launchStreamProcess()
+            self.startExtraPlayersPolling()
         }
     }
 
@@ -35,28 +40,228 @@ final class MacMediaController {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopped = true
+            self.scriptPollTimer?.cancel()
+            self.scriptPollTimer = nil
             self.streamProcess?.terminate()
             self.streamProcess = nil
         }
     }
 
-    func execute(action: String, position: Double = 0) {
+    func execute(action: String, position: Double = 0, sourceId: String? = nil) {
         queue.async { [weak self] in
             guard let self else { return }
-            let ok = self.runAdapterCommand(action: action, position: position)
+            let target = (sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var ok = false
+
+            // Direct per-app AppleScript control when targeting a known scriptable desktop player
+            if ["com.apple.music", "com.spotify.client", "org.videolan.vlc"].contains(target),
+               !self.blockedScriptBundles.contains(target),
+               self.isAppRunning(bundleId: target) {
+                ok = self.runAppleScriptCommand(bundleId: target, action: action, position: position)
+            }
+
+            if !ok {
+                ok = self.runAdapterCommand(action: action, position: position)
+            }
             if !ok {
                 self.sendFallbackMediaKey(action: action)
             }
-            // Fetch fresh snapshot shortly after command so UI & peers converge immediately
+
             self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.fetchInitialSnapshot()
+                self?.pollRunningScriptablePlayers()
             }
         }
     }
 
+    // MARK: - Supplemental Multi-Source Query for Running Scriptable Players (Apple Music / Spotify / VLC)
+    // Pure AppleScript (never JXA/WebKit); only touches apps that are already running.
+
+    private func startExtraPlayersPolling() {
+        scriptPollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1.2, repeating: 3.0)
+        timer.setEventHandler { [weak self] in
+            self?.pollRunningScriptablePlayers()
+        }
+        scriptPollTimer = timer
+        timer.resume()
+    }
+
+    private func isAppRunning(bundleId: String) -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).contains { !$0.isTerminated }
+    }
+
+    private func pollRunningScriptablePlayers() {
+        guard !stopped else { return }
+        let mrId = mediaRemoteState.effectiveSourceId
+        let candidates: [(bundleId: String, appName: String)] = [
+            ("com.apple.Music", "Apple Music"),
+            ("com.spotify.client", "Spotify"),
+            ("org.videolan.vlc", "VLC")
+        ]
+
+        var nextExtras: [String: PlayerState] = [:]
+        for item in candidates {
+            let key = item.bundleId.lowercased()
+            if blockedScriptBundles.contains(key) { continue }
+            if !isAppRunning(bundleId: item.bundleId) { continue }
+            // Skip duplicate query if MediaRemote is already streaming this exact app
+            if mrId == key && mediaRemoteState.hasMedia { continue }
+            if let st = queryScriptablePlayer(bundleId: key, displayName: item.appName) {
+                nextExtras[key] = st
+            }
+        }
+
+        if nextExtras != extraScriptStates {
+            extraScriptStates = nextExtras
+            emitCombinedState()
+        }
+    }
+
+    private func queryScriptablePlayer(bundleId: String, displayName: String) -> PlayerState? {
+        let script: String
+        switch bundleId {
+        case "com.apple.music":
+            script = """
+            tell application id "com.apple.Music"
+                set st to (player state as string)
+                if st is "stopped" then return "STOPPED"
+                set tName to name of current track
+                set tArtist to artist of current track
+                set tDur to duration of current track
+                set tPos to player position
+                return st & linefeed & tName & linefeed & tArtist & linefeed & tPos & linefeed & tDur
+            end tell
+            """
+        case "com.spotify.client":
+            script = """
+            tell application id "com.spotify.client"
+                set st to (player state as string)
+                if st is "stopped" then return "STOPPED"
+                set tName to name of current track
+                set tArtist to artist of current track
+                set tDur to (duration of current track) / 1000.0
+                set tPos to player position
+                return st & linefeed & tName & linefeed & tArtist & linefeed & tPos & linefeed & tDur
+            end tell
+            """
+        case "org.videolan.vlc":
+            script = """
+            tell application id "org.videolan.vlc"
+                if name of current item is missing value then return "STOPPED"
+                set isP to playing
+                set st to "paused"
+                if isP then set st to "playing"
+                set tName to name of current item
+                set tDur to duration of current item
+                set tPos to current time
+                return st & linefeed & tName & linefeed & "" & linefeed & tPos & linefeed & tDur
+            end tell
+            """
+        default:
+            return nil
+        }
+
+        let (code, stdout, stderr) = runProcess(executable: "/usr/bin/osascript", args: ["-e", script])
+        if code != 0 {
+            if stderr.contains("-1743") || stderr.lowercased().contains("not authorized") {
+                blockedScriptBundles.insert(bundleId)
+            }
+            return nil
+        }
+
+        let trimmed = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "STOPPED" { return nil }
+        let lines = trimmed.components(separatedBy: .newlines)
+        guard lines.count >= 5 else { return nil }
+
+        let isPlaying = lines[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "playing"
+        let title = lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = lines[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        let pos = max(0, Double(lines[3].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")) ?? 0)
+        let dur = max(0, Double(lines[4].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")) ?? 0)
+
+        guard !title.isEmpty || isPlaying || dur > 0 else { return nil }
+        return PlayerState(
+            sourceId: bundleId,
+            appName: displayName,
+            title: title,
+            artist: artist,
+            isPlaying: isPlaying,
+            position: pos,
+            duration: dur,
+            hasMedia: true,
+            updatedAt: nowMillis()
+        )
+    }
+
+    private func runAppleScriptCommand(bundleId: String, action: String, position: Double) -> Bool {
+        let posStr = String(format: "%.2f", max(0, position))
+        let body: String
+        if bundleId == "org.videolan.vlc" {
+            switch action {
+            case "play": body = "if not playing then play"
+            case "pause": body = "if playing then play"
+            case "toggle": body = "play"
+            case "next": body = "next"
+            case "prev": body = "previous"
+            case "seek": body = "set current time to \(Int(max(0, position)))\nif not playing then play"
+            default: return false
+            }
+        } else {
+            switch action {
+            case "play": body = "play"
+            case "pause": body = "pause"
+            case "toggle": body = "playpause"
+            case "next": body = "next track"
+            case "prev": body = "previous track"
+            case "seek": body = "set player position to \(posStr)\nplay"
+            default: return false
+            }
+        }
+
+        let script = "tell application id \"\(bundleId)\"\n\(body)\nend tell"
+        let (code, _, stderr) = runProcess(executable: "/usr/bin/osascript", args: ["-e", script])
+        if code != 0 && (stderr.contains("-1743") || stderr.lowercased().contains("not authorized")) {
+            blockedScriptBundles.insert(bundleId)
+        }
+        return code == 0
+    }
+
+    private func emitCombinedState() {
+        var byId: [String: PlayerState] = [:]
+        for (k, v) in extraScriptStates {
+            byId[k] = v
+        }
+        if mediaRemoteState.hasMedia {
+            let key = mediaRemoteState.effectiveSourceId.isEmpty ? "mac-nowplaying" : mediaRemoteState.effectiveSourceId
+            var mr = mediaRemoteState
+            mr.sourceId = key
+            byId[key] = mr
+        }
+
+        let sorted = byId.values.sorted { a, b in
+            let cmp = a.appName.localizedCaseInsensitiveCompare(b.appName)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.effectiveSourceId < b.effectiveSourceId
+        }
+
+        let primary = sorted.first(where: { $0.isPlaying })
+            ?? (mediaRemoteState.hasMedia ? mediaRemoteState : nil)
+            ?? sorted.first
+            ?? PlayerState(hasMedia: false, updatedAt: nowMillis())
+
+        DispatchQueue.main.async { [weak self] in
+            self?.onStateChanged?(primary, sorted)
+        }
+    }
+
+    // MARK: - Primary MediaRemote Stream
+
     private func fetchInitialSnapshot() {
         guard let script = adapterScriptPath, let fw = adapterFrameworkPath else { return }
-        let output = runPerl(args: [script, fw, "get", "--now"])
+        let (_, output, _) = runProcess(executable: "/usr/bin/perl", args: [script, fw, "get", "--now"])
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, let data = trimmed.data(using: .utf8) {
             parseAdapterJSON(data: data, isStreamEnvelope: false)
@@ -121,26 +326,16 @@ final class MacMediaController {
     }
 
     private func parseAdapterJSON(data: Data, isStreamEnvelope: Bool) {
-        guard let rawObj = try? JSONSerialization.jsonObject(with: data) else { return }
-        guard let dict = rawObj as? [String: Any] else { return }
+        guard let rawObj = try? JSONSerialization.jsonObject(with: data),
+              let dict = rawObj as? [String: Any] else { return }
 
         let payload: [String: Any]
         if isStreamEnvelope {
             if let p = dict["payload"] as? [String: Any] {
                 payload = p
             } else {
-                // Stream sent null/empty payload -> player closed or idle
-                let emptyState = PlayerState(
-                    appName: "",
-                    title: "",
-                    artist: "",
-                    isPlaying: false,
-                    position: 0,
-                    duration: 0,
-                    hasMedia: false,
-                    updatedAt: nowMillis()
-                )
-                publishIfChanged(emptyState)
+                mediaRemoteState = PlayerState(hasMedia: false, updatedAt: nowMillis())
+                emitCombinedState()
                 return
             }
         } else {
@@ -148,17 +343,8 @@ final class MacMediaController {
         }
 
         if payload.isEmpty {
-            let emptyState = PlayerState(
-                appName: "",
-                title: "",
-                artist: "",
-                isPlaying: false,
-                position: 0,
-                duration: 0,
-                hasMedia: false,
-                updatedAt: nowMillis()
-            )
-            publishIfChanged(emptyState)
+            mediaRemoteState = PlayerState(hasMedia: false, updatedAt: nowMillis())
+            emitCombinedState()
             return
         }
 
@@ -166,6 +352,7 @@ final class MacMediaController {
         let title = ((payload["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let artist = ((payload["artist"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let appName = friendlyAppName(for: bundleId)
+        let sourceKey = bundleId.isEmpty ? (appName.isEmpty ? "mac-nowplaying" : appName.lowercased()) : bundleId.lowercased()
 
         var isPlaying = false
         if let b = payload["playing"] as? Bool {
@@ -178,9 +365,8 @@ final class MacMediaController {
 
         let duration = max(0, (payload["duration"] as? NSNumber)?.doubleValue ?? 0)
         var elapsed = max(0, (payload["elapsedTimeNow"] as? NSNumber)?.doubleValue ?? (payload["elapsedTime"] as? NSNumber)?.doubleValue ?? 0)
-        var updatedMs = nowMillis()
+        let updatedMs = nowMillis()
 
-        // If adapter gave elapsedTime (not elapsedTimeNow) + ISO8601 timestamp, adjust accurately
         if payload["elapsedTimeNow"] == nil,
            let tsStr = payload["timestamp"] as? String,
            let tsDate = parseISO8601(tsStr) {
@@ -192,7 +378,8 @@ final class MacMediaController {
         }
 
         let hasMedia = !title.isEmpty || !appName.isEmpty || duration > 0 || isPlaying
-        let newState = PlayerState(
+        mediaRemoteState = PlayerState(
+            sourceId: sourceKey,
             appName: appName,
             title: title,
             artist: artist,
@@ -202,79 +389,57 @@ final class MacMediaController {
             hasMedia: hasMedia,
             updatedAt: updatedMs
         )
-        publishIfChanged(newState)
-    }
-
-    private func publishIfChanged(_ state: PlayerState) {
-        currentState = state
-        DispatchQueue.main.async { [weak self] in
-            self?.onStateChanged?(state)
-        }
+        emitCombinedState()
     }
 
     private func runAdapterCommand(action: String, position: Double) -> Bool {
         guard let script = adapterScriptPath, let fw = adapterFrameworkPath else { return false }
-
         switch action {
         case "play":
-            return runPerlExitCode(args: [script, fw, "send", "0"]) == 0
+            return runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "0"]).0 == 0
         case "pause":
-            return runPerlExitCode(args: [script, fw, "send", "1"]) == 0
+            return runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "1"]).0 == 0
         case "toggle":
-            return runPerlExitCode(args: [script, fw, "send", "2"]) == 0
+            return runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "2"]).0 == 0
         case "next":
-            return runPerlExitCode(args: [script, fw, "send", "4"]) == 0
+            return runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "4"]).0 == 0
         case "prev":
-            return runPerlExitCode(args: [script, fw, "send", "5"]) == 0
+            return runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "5"]).0 == 0
         case "seek":
             let micros = Int64(max(0, position) * 1_000_000.0)
-            let seekOk = runPerlExitCode(args: [script, fw, "seek", String(micros)]) == 0
-            // Per requirement: dragging progress bar seeks AND starts playback
-            _ = runPerlExitCode(args: [script, fw, "send", "0"])
+            let seekOk = runProcess(executable: "/usr/bin/perl", args: [script, fw, "seek", String(micros)]).0 == 0
+            _ = runProcess(executable: "/usr/bin/perl", args: [script, fw, "send", "0"])
             return seekOk
         default:
             return false
         }
     }
 
-    private func runPerl(args: [String]) -> String {
+    private func runProcess(executable: String, args: [String]) -> (Int32, String, String) {
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
         do {
             try proc.run()
             proc.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8) ?? ""
+            let outStr = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (proc.terminationStatus, outStr, errStr)
         } catch {
-            return ""
-        }
-    }
-
-    private func runPerlExitCode(args: [String]) -> Int32 {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        proc.arguments = args
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus
-        } catch {
-            return -1
+            return (-1, "", "")
         }
     }
 
     private func sendFallbackMediaKey(action: String) {
         let keyCode: Int
         switch action {
-        case "play", "pause", "toggle": keyCode = 16 // NX_KEYTYPE_PLAY
-        case "next": keyCode = 17                    // NX_KEYTYPE_NEXT
-        case "prev": keyCode = 18                    // NX_KEYTYPE_PREVIOUS
+        case "play", "pause", "toggle": keyCode = 16
+        case "next": keyCode = 17
+        case "prev": keyCode = 18
         default: return
         }
         DispatchQueue.main.async {

@@ -59,6 +59,8 @@ object SyncEngine {
         private set
     @Volatile var localPlayer: PlayerState = PlayerState()
         private set
+    @Volatile var localSources: List<PlayerState> = emptyList()
+        private set
 
     val isScanning: Boolean
         get() = scanningFlag.get()
@@ -113,8 +115,9 @@ object SyncEngine {
         startUdp()
         startHttpServer()
 
-        AndroidMediaController.init(context.applicationContext) { state ->
-            localPlayer = state
+        AndroidMediaController.init(context.applicationContext) { primary, sources ->
+            localPlayer = primary
+            localSources = sources
             notifyUpdated()
             ioExecutor.execute { syncAllKnownPeers() }
         }
@@ -204,12 +207,14 @@ object SyncEngine {
         }
     }
 
-    fun sendCommand(targetDeviceId: String, action: String, position: Double = 0.0) {
+    fun sendCommand(targetDeviceId: String, action: String, position: Double = 0.0, sourceId: String = "") {
         if (targetDeviceId == deviceId) {
-            localPlayer = applyOptimistic(localPlayer, action, position)
+            val (nextPrimary, nextSources) = applyOptimisticToDevice(localPlayer, localSources, sourceId, action, position)
+            localPlayer = nextPrimary
+            localSources = nextSources
             notifyUpdated()
             ioExecutor.execute {
-                AndroidMediaController.executeCommand(action, position)
+                AndroidMediaController.executeCommand(action, position, sourceId)
                 Thread.sleep(220)
                 AndroidMediaController.refreshState()
                 syncAllKnownPeers()
@@ -220,6 +225,7 @@ object SyncEngine {
         val cmd = CommandPacket(
             cmdId = "cmd-" + UUID.randomUUID().toString().replace("-", "").take(8),
             targetDeviceId = targetDeviceId,
+            sourceId = sourceId,
             action = action,
             position = position,
             ts = System.currentTimeMillis()
@@ -231,7 +237,8 @@ object SyncEngine {
         synchronized(lock) {
             val peer = nearbyPeers[targetDeviceId]
             if (peer != null) {
-                nearbyPeers[targetDeviceId] = peer.copy(player = applyOptimistic(peer.player, action, position))
+                val (np, ns) = applyOptimisticToDevice(peer.player, peer.sources, sourceId, action, position)
+                nearbyPeers[targetDeviceId] = peer.copy(player = np, sources = ns)
                 peerIp = peer.ip
                 peerPort = if (peer.port > 0) peer.port else DEFAULT_PORT
             }
@@ -248,6 +255,22 @@ object SyncEngine {
                 }
             }
         }
+    }
+
+    private fun applyOptimisticToDevice(
+        primary: PlayerState,
+        sources: List<PlayerState>,
+        sourceId: String,
+        action: String,
+        position: Double
+    ): Pair<PlayerState, List<PlayerState>> {
+        val key = sourceId.trim().lowercase()
+        if (key.isNotEmpty() && sources.any { it.effectiveSourceId == key }) {
+            val updatedList = sources.map { if (it.effectiveSourceId == key) applyOptimistic(it, action, position) else it }
+            val updatedPrimary = if (primary.effectiveSourceId == key) applyOptimistic(primary, action, position) else primary
+            return updatedPrimary to updatedList
+        }
+        return applyOptimistic(primary, action, position) to sources
     }
 
     private fun applyOptimistic(p: PlayerState, action: String, position: Double): PlayerState {
@@ -286,6 +309,8 @@ object SyncEngine {
                 }
             }
         }
+        val sourcesArr = JSONArray()
+        for (s in localSources) sourcesArr.put(s.toJson())
         return JSONObject().apply {
             put("v", 3)
             put("announce", announce)
@@ -298,6 +323,7 @@ object SyncEngine {
             put("port", httpPort)
             put("ts", System.currentTimeMillis())
             put("player", localPlayer.toJson())
+            if (sourcesArr.length() > 0) put("sources", sourcesArr)
             if (pendingArr.length() > 0) put("pendingCommands", pendingArr)
         }.toString()
     }
@@ -497,6 +523,7 @@ object SyncEngine {
             val effPort = obj.optInt("port", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
             val alias = obj.optString("alias", "").ifBlank { obj.optString("deviceName", "设备") }
             val player = PlayerState.fromJson(obj.optJSONObject("player"))
+            val sources = PlayerState.listFromJson(obj.optJSONArray("sources"))
             val announce = obj.optBoolean("announce", false)
 
             var isNew = false
@@ -513,7 +540,8 @@ object SyncEngine {
                         port = effPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
-                        player = player
+                        player = player,
+                        sources = sources
                     )
                 } else {
                     isNew = true
@@ -527,7 +555,8 @@ object SyncEngine {
                         port = effPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
-                        player = player
+                        player = player,
+                        sources = sources
                     )
                 }
             }
@@ -550,10 +579,12 @@ object SyncEngine {
         if (cmd.targetDeviceId.isNotEmpty() && cmd.targetDeviceId != deviceId) return
         if (!executedCmdIds.add(cmd.cmdId)) return
 
-        localPlayer = applyOptimistic(localPlayer, cmd.action, cmd.position)
+        val (np, ns) = applyOptimisticToDevice(localPlayer, localSources, cmd.sourceId, cmd.action, cmd.position)
+        localPlayer = np
+        localSources = ns
         notifyUpdated()
         ioExecutor.execute {
-            AndroidMediaController.executeCommand(cmd.action, cmd.position)
+            AndroidMediaController.executeCommand(cmd.action, cmd.position, cmd.sourceId)
             Thread.sleep(220)
             AndroidMediaController.refreshState()
             syncAllKnownPeers()

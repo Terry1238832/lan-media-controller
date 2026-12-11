@@ -366,24 +366,47 @@ struct IOSAudioDeckCard: View {
     let deviceName: String
     let platform: IOSPlatformType
     let subTag: String
-    let player: IOSPlayerState
+    let primaryPlayer: IOSPlayerState
+    let sources: [IOSPlayerState]
     let nowMs: Int64
     let animationsActive: Bool
-    let onCommand: (String, Double) -> Void
+    let onCommand: (String, Double, String?) -> Void
 
     @State private var isDragging = false
     @State private var dragValue: Double = 0
+    @State private var selectedSourceId: String? = nil
+
+    private var effectiveSources: [IOSPlayerState] {
+        sources.isEmpty ? [primaryPlayer] : sources
+    }
+
+    private var activePlayer: IOSPlayerState {
+        let list = effectiveSources
+        if let sel = selectedSourceId,
+           let matched = list.first(where: { $0.effectiveSourceId == sel }) {
+            return matched
+        }
+        return list.first(where: { $0.isPlaying }) ?? primaryPlayer
+    }
 
     var body: some View {
-        let shouldRunTimeline = animationsActive && (player.isPlaying || isDragging)
+        let current = activePlayer
+        let shouldRunTimeline = animationsActive && (current.isPlaying || isDragging)
 
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldRunTimeline)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            deckBody(time: t)
+            deckBody(time: t, player: current)
         }
     }
 
-    private func deckBody(time: Double) -> some View {
+    private func deckBody(time: Double, player: IOSPlayerState) -> some View {
+        let list = effectiveSources
+        let activeKey = player.effectiveSourceId
+        let commandSourceId: String? = {
+            let raw = (player.sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { return raw }
+            return activeKey.isEmpty ? nil : activeKey
+        }()
         let maxDur = max(1.0, player.duration > 0 ? player.duration : 300.0)
         let displayedPos = isDragging ? dragValue : min(maxDur, player.livePosition(nowMs: nowMs))
         let breath = (player.isPlaying && animationsActive)
@@ -403,6 +426,46 @@ struct IOSAudioDeckCard: View {
         }()
 
         return VStack(alignment: .leading, spacing: 0) {
+            if list.count >= 2 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(list, id: \.effectiveSourceId) { src in
+                            let key = src.effectiveSourceId
+                            let isSelected = (key == activeKey)
+                            Button(action: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                    selectedSourceId = key
+                                }
+                            }) {
+                                HStack(spacing: 5.5) {
+                                    Circle()
+                                        .fill(src.isPlaying ? IOSOpticalTheme.terracotta : Color(red: 0.722, green: 0.690, blue: 0.639))
+                                        .frame(width: 6, height: 6)
+                                    Text(src.appName.isEmpty ? "音源" : src.appName)
+                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundColor(isSelected ? IOSOpticalTheme.inkPrimary : IOSOpticalTheme.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(isSelected ? IOSOpticalTheme.deckTop : Color.clear)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                        .stroke(isSelected ? (src.isPlaying ? IOSOpticalTheme.activeHairline : IOSOpticalTheme.hairline) : Color.clear, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                                .shadow(color: isSelected ? Color.black.opacity(0.06) : Color.clear, radius: 3, y: 1)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                }
+                .background(IOSOpticalTheme.recessedWell)
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .padding(.bottom, 13)
+            }
             HStack(alignment: .center, spacing: 14) {
                 IOSVinylTurntableView(isPlaying: player.isPlaying, time: time, animationsActive: animationsActive)
 
@@ -451,7 +514,7 @@ struct IOSAudioDeckCard: View {
                 isDragging: $isDragging,
                 dragValue: $dragValue
             ) { val in
-                onCommand("seek", val)
+                onCommand("seek", val, commandSourceId)
             }
             .padding(.bottom, 3)
 
@@ -467,7 +530,7 @@ struct IOSAudioDeckCard: View {
             .padding(.bottom, 15)
 
             HStack(spacing: 10) {
-                Button(action: { onCommand("prev", 0) }) {
+                Button(action: { onCommand("prev", 0, commandSourceId) }) {
                     HStack(spacing: 6) {
                         Image(systemName: "backward.end.fill")
                             .font(.system(size: 11, weight: .semibold))
@@ -483,7 +546,7 @@ struct IOSAudioDeckCard: View {
                 }
                 .buttonStyle(IOSKeycapPressStyle())
 
-                Button(action: { onCommand("toggle", 0) }) {
+                Button(action: { onCommand("toggle", 0, commandSourceId) }) {
                     HStack(spacing: 7) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .bold))
@@ -521,7 +584,7 @@ struct IOSAudioDeckCard: View {
                 ))
                 .layoutPriority(1)
 
-                Button(action: { onCommand("next", 0) }) {
+                Button(action: { onCommand("next", 0, commandSourceId) }) {
                     HStack(spacing: 6) {
                         Text("下一章")
                             .font(.system(size: 12.5, weight: .semibold))

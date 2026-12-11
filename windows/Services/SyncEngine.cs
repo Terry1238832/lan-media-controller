@@ -49,6 +49,7 @@ public sealed class SyncEngine : IDisposable
     public string DisplayedLanName { get; private set; } = "正在检测局域网...";
     public bool IsScanning => Volatile.Read(ref _scanningFlag) == 1;
     public PlayerState LocalPlayer { get; private set; } = new();
+    public List<PlayerState> LocalSources { get; private set; } = new();
 
     public event Action? StateUpdated;
 
@@ -117,9 +118,13 @@ public sealed class SyncEngine : IDisposable
         StartUdp();
         StartTcpHttpServer();
 
-        _media.StateChanged += state =>
+        _media.StateChanged += (primary, sources) =>
         {
-            lock (_stateLock) { LocalPlayer = state; }
+            lock (_stateLock)
+            {
+                LocalPlayer = primary;
+                LocalSources = sources;
+            }
             NotifyUpdated();
             _ = SyncAllKnownPeersAsync();
         };
@@ -156,6 +161,11 @@ public sealed class SyncEngine : IDisposable
     public PlayerState GetLocalPlayerSnapshot()
     {
         lock (_stateLock) { return LocalPlayer.Clone(); }
+    }
+
+    public List<PlayerState> GetLocalSourcesSnapshot()
+    {
+        lock (_stateLock) { return LocalSources.Select(s => s.Clone()).ToList(); }
     }
 
     /// <summary>
@@ -208,13 +218,17 @@ public sealed class SyncEngine : IDisposable
         return false;
     }
 
-    public void SendCommand(string targetDeviceId, string action, double position = 0)
+    public void SendCommand(string targetDeviceId, string action, double position = 0, string? sourceId = null)
     {
+        var sid = sourceId ?? "";
         if (targetDeviceId == DeviceId)
         {
-            lock (_stateLock) { ApplyOptimistic(LocalPlayer, action, position); }
+            lock (_stateLock)
+            {
+                ApplyOptimisticToDevice(LocalPlayer, LocalSources, sid, action, position);
+            }
             NotifyUpdated();
-            _ = _media.ExecuteCommandAsync(action, position);
+            _ = _media.ExecuteCommandAsync(action, position, sid);
             _ = SyncAllKnownPeersAsync();
             return;
         }
@@ -223,6 +237,7 @@ public sealed class SyncEngine : IDisposable
         {
             CmdId = "cmd-" + Guid.NewGuid().ToString("N")[..8],
             TargetDeviceId = targetDeviceId,
+            SourceId = sid,
             Action = action,
             Position = position,
             Ts = ProtocolJson.NowMillis()
@@ -235,7 +250,7 @@ public sealed class SyncEngine : IDisposable
         {
             if (_nearbyPeers.TryGetValue(targetDeviceId, out var peer))
             {
-                ApplyOptimistic(peer.Player, action, position);
+                ApplyOptimisticToDevice(peer.Player, peer.Sources, sid, action, position);
                 peerIp = peer.Ip;
                 peerPort = peer.Port > 0 ? peer.Port : DefaultPort;
             }
@@ -352,11 +367,13 @@ public sealed class SyncEngine : IDisposable
     private DeviceAnnouncement BuildSelfAnnouncement(bool announce, string? forPeerId)
     {
         PlayerState playerSnap;
+        List<PlayerState> sourcesSnap;
         string alias;
         List<CommandPacket>? pending = null;
         lock (_stateLock)
         {
             playerSnap = LocalPlayer.Clone();
+            sourcesSnap = LocalSources.Select(s => s.Clone()).ToList();
             alias = DeviceName;
             if (!string.IsNullOrEmpty(forPeerId) && _pendingOutgoingCmds.TryGetValue(forPeerId, out var queued) && queued.Count > 0)
             {
@@ -378,6 +395,7 @@ public sealed class SyncEngine : IDisposable
             Port = _httpPort,
             Ts = ProtocolJson.NowMillis(),
             Player = playerSnap,
+            Sources = sourcesSnap.Count > 0 ? sourcesSnap : null,
             PendingCommands = pending
         };
     }
@@ -410,6 +428,22 @@ public sealed class SyncEngine : IDisposable
             DisplayedLanName = next;
             NotifyUpdated();
         }
+    }
+
+    private static void ApplyOptimisticToDevice(PlayerState primary, List<PlayerState> sources, string sourceId, string action, double position)
+    {
+        if (!string.IsNullOrEmpty(sourceId) && sources.Count > 0)
+        {
+            var matched = sources.FirstOrDefault(s => string.Equals(s.SourceId, sourceId, StringComparison.OrdinalIgnoreCase));
+            if (matched != null)
+            {
+                ApplyOptimistic(matched, action, position);
+                if (string.Equals(primary.SourceId, sourceId, StringComparison.OrdinalIgnoreCase))
+                    ApplyOptimistic(primary, action, position);
+                return;
+            }
+        }
+        ApplyOptimistic(primary, action, position);
     }
 
     private static void ApplyOptimistic(PlayerState player, string action, double position)
@@ -642,6 +676,9 @@ public sealed class SyncEngine : IDisposable
                     existing.LastSeen = now;
                     existing.LastPacketTs = pkt.Ts;
                     existing.Player = pkt.Player ?? new PlayerState();
+                    existing.Sources = (pkt.Sources != null && pkt.Sources.Count > 0)
+                        ? pkt.Sources.Select(s => s.Clone()).ToList()
+                        : new List<PlayerState>();
                 }
                 else
                 {
@@ -657,7 +694,10 @@ public sealed class SyncEngine : IDisposable
                         Port = effPort,
                         LastSeen = now,
                         LastPacketTs = pkt.Ts,
-                        Player = pkt.Player ?? new PlayerState()
+                        Player = pkt.Player ?? new PlayerState(),
+                        Sources = (pkt.Sources != null && pkt.Sources.Count > 0)
+                            ? pkt.Sources.Select(s => s.Clone()).ToList()
+                            : new List<PlayerState>()
                     };
                 }
             }
@@ -696,9 +736,9 @@ public sealed class SyncEngine : IDisposable
         if (!string.IsNullOrEmpty(cmd.TargetDeviceId) && cmd.TargetDeviceId != DeviceId) return;
         if (!_executedCmdIds.TryAdd(cmd.CmdId, 1)) return;
 
-        lock (_stateLock) { ApplyOptimistic(LocalPlayer, cmd.Action, cmd.Position); }
+        lock (_stateLock) { ApplyOptimisticToDevice(LocalPlayer, LocalSources, cmd.SourceId ?? "", cmd.Action, cmd.Position); }
         NotifyUpdated();
-        _ = _media.ExecuteCommandAsync(cmd.Action, cmd.Position);
+        _ = _media.ExecuteCommandAsync(cmd.Action, cmd.Position, cmd.SourceId);
         _ = SyncAllKnownPeersAsync();
     }
 

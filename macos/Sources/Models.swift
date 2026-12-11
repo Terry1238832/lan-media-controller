@@ -17,6 +17,7 @@ enum PlatformType: String, Codable, CaseIterable {
 }
 
 struct PlayerState: Codable, Equatable {
+    var sourceId: String? = nil
     var appName: String = ""
     var title: String = ""
     var artist: String = ""
@@ -25,6 +26,11 @@ struct PlayerState: Codable, Equatable {
     var duration: Double = 0
     var hasMedia: Bool = false
     var updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+
+    var effectiveSourceId: String {
+        let s = (sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? appName.lowercased() : s.lowercased()
+    }
 
     func livePosition(nowMs: Int64) -> Double {
         guard hasMedia || duration > 0 else { return 0 }
@@ -56,6 +62,7 @@ struct CommandPacket: Codable, Equatable {
     var v: Int = 3
     var cmdId: String
     var targetDeviceId: String
+    var sourceId: String? = nil
     var action: String
     var position: Double
     var ts: Int64
@@ -73,7 +80,8 @@ struct DeviceAnnouncement: Codable {
     var port: Int
     var ts: Int64
     var player: PlayerState
-    var pendingCommands: [CommandPacket]?
+    var sources: [PlayerState]? = nil
+    var pendingCommands: [CommandPacket]? = nil
 }
 
 struct DeviceRecord: Identifiable, Equatable {
@@ -87,6 +95,7 @@ struct DeviceRecord: Identifiable, Equatable {
     var lastSeen: Int64
     var lastPacketTs: Int64
     var player: PlayerState
+    var sources: [PlayerState] = []
 }
 
 func nowMillis() -> Int64 {

@@ -247,11 +247,12 @@ struct ContentView: View {
                 deviceName: engine.deviceName,
                 platform: .macos,
                 subTag: "本机",
-                player: engine.localPlayer,
+                primaryPlayer: engine.localPlayer,
+                sources: engine.localSources,
                 nowMs: engine.uiTick,
                 animationsActive: animationsActive,
-                onCommand: { action, pos in
-                    engine.sendCommand(to: engine.deviceId, action: action, position: pos)
+                onCommand: { action, pos, sourceId in
+                    engine.sendCommand(to: engine.deviceId, action: action, position: pos, sourceId: sourceId)
                 }
             )
 
@@ -260,11 +261,12 @@ struct ContentView: View {
                     deviceName: peer.alias,
                     platform: peer.platform,
                     subTag: peer.ip.isEmpty ? "局域网" : peer.ip,
-                    player: peer.player,
+                    primaryPlayer: peer.player,
+                    sources: peer.sources,
                     nowMs: engine.uiTick,
                     animationsActive: animationsActive,
-                    onCommand: { action, pos in
-                        engine.sendCommand(to: peer.id, action: action, position: pos)
+                    onCommand: { action, pos, sourceId in
+                        engine.sendCommand(to: peer.id, action: action, position: pos, sourceId: sourceId)
                     }
                 )
             }

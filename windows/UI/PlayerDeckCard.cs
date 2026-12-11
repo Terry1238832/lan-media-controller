@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
@@ -8,7 +9,8 @@ using LanMediaController.Models;
 namespace LanMediaController.UI;
 
 /// <summary>
-/// Warm Listening Room Turntable Deck Card:
+/// Warm Listening Room Turntable Deck Card with Option 1 In-Card Multi-Source Switcher:
+/// - Recessed oat-linen source switcher bar (shown cleanly ONLY when device has >= 2 active sources)
 /// - Live spinning vinyl platter + spring-pivoting tonearm (foreground-only 60fps)
 /// - Editorial serif Track Title + warm stone Artist subtitle
 /// - Warm terracotta Vernier tape scrubber (Control 1)
@@ -18,6 +20,8 @@ internal sealed class PlayerDeckCard
 {
     public Border Root { get; }
     private readonly DropShadowEffect _deckShadow;
+    private readonly Border _sourceBarBorder;
+    private readonly WrapPanel _sourceBarPanel;
     private readonly TurntableVisual _turntable;
     private readonly Ellipse _liveDot;
     private readonly TextBlock _metaLeftText;
@@ -33,11 +37,31 @@ internal sealed class PlayerDeckCard
     private readonly TextBlock _toggleLabelText;
     private readonly DropShadowEffect _toggleShadow;
 
-    private PlayerState _lastPlayer = new();
+    private string _lastDeviceName = "";
+    private string _lastPlatform = "windows";
+    private string _lastSubTag = "本机";
+    private List<PlayerState> _lastSources = new();
+    private PlayerState _activePlayer = new();
+    private string? _userSelectedSourceId;
+    private string _lastSourceBarSignature = "";
     private bool _isPlayingVisual;
 
-    public PlayerDeckCard(Style oatKeycapStyle, Style heroKeycapStyle, Action<string, double> onCommand)
+    public PlayerDeckCard(Style oatKeycapStyle, Style heroKeycapStyle, Action<string, double, string> onCommand)
     {
+        // Optional In-Card Source Switcher Strip (Visible ONLY when >= 2 active sources exist!)
+        _sourceBarPanel = new WrapPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+        _sourceBarBorder = new Border
+        {
+            Background = OpticalTheme.Brush("#EFE9DD"),
+            BorderBrush = OpticalTheme.Brush("#E2DACB"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(3),
+            Margin = new Thickness(0, 0, 0, 13),
+            Visibility = Visibility.Collapsed,
+            Child = _sourceBarPanel
+        };
+
         // Left: Live Spinning Vinyl Platter + Articulated Tonearm
         _turntable = new TurntableVisual { Margin = new Thickness(0, 0, 14, 0) };
 
@@ -80,7 +104,6 @@ internal sealed class PlayerDeckCard
         metaGrid.Children.Add(leftMeta);
         metaGrid.Children.Add(_appLabelText);
 
-        // Editorial Serif Track Display (Anthropic/Oura literary warmth)
         _titleText = new TextBlock
         {
             FontFamily = new System.Windows.Media.FontFamily("Georgia, Songti SC, SimSun, Microsoft YaHei UI"),
@@ -134,14 +157,15 @@ internal sealed class PlayerDeckCard
         };
         _scrubber.SeekCommitted += val =>
         {
-            _posText.Foreground = OpticalTheme.Brush(_lastPlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
-            onCommand("seek", val);
+            _posText.Foreground = OpticalTheme.Brush(_activePlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
+            onCommand("seek", val, _activePlayer.SourceId);
         };
+
         var timeGrid = new Grid { Margin = new Thickness(2, 0, 2, 15) };
         timeGrid.Children.Add(_posText);
         timeGrid.Children.Add(_durText);
 
-        // Controls 2, 3, 4: Physical Tactile 3D Keycaps (Dead-center 16x16 Viewbox icons, ZERO emojis!)
+        // Controls 2, 3, 4: Physical Tactile 3D Keycaps
         var prevContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         prevContent.Children.Add(OpticalTheme.CreateCenteredVectorIcon(OpticalTheme.IconPrev, 12.5, OpticalTheme.InkPrimaryHex));
         prevContent.Children.Add(new TextBlock
@@ -159,7 +183,7 @@ internal sealed class PlayerDeckCard
             Style = oatKeycapStyle,
             Margin = new Thickness(0, 0, 10, 0)
         };
-        prevBtn.Click += (_, _) => onCommand("prev", 0);
+        prevBtn.Click += (_, _) => onCommand("prev", 0, _activePlayer.SourceId);
 
         _toggleIconHost = new ContentPresenter
         {
@@ -196,7 +220,7 @@ internal sealed class PlayerDeckCard
             Effect = _toggleShadow,
             Margin = new Thickness(0, 0, 10, 0)
         };
-        _toggleBtn.Click += (_, _) => onCommand("toggle", 0);
+        _toggleBtn.Click += (_, _) => onCommand("toggle", 0, _activePlayer.SourceId);
 
         var nextContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         nextContent.Children.Add(new TextBlock
@@ -214,7 +238,7 @@ internal sealed class PlayerDeckCard
             Content = nextContent,
             Style = oatKeycapStyle
         };
-        nextBtn.Click += (_, _) => onCommand("next", 0);
+        nextBtn.Click += (_, _) => onCommand("next", 0, _activePlayer.SourceId);
 
         var transportGrid = new Grid();
         transportGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -228,6 +252,7 @@ internal sealed class PlayerDeckCard
         transportGrid.Children.Add(nextBtn);
 
         var body = new StackPanel();
+        body.Children.Add(_sourceBarBorder);
         body.Children.Add(heroGrid);
         body.Children.Add(_scrubber);
         body.Children.Add(timeGrid);
@@ -263,14 +288,129 @@ internal sealed class PlayerDeckCard
         };
     }
 
-    public void Update(string deviceName, string platform, string subTag, PlayerState player, long nowMs, bool snapAnimations)
+    public void Update(string deviceName, string platform, string subTag, PlayerState primaryPlayer, List<PlayerState>? sources, long nowMs, bool snapAnimations)
     {
-        _lastPlayer = player.Clone();
+        _lastDeviceName = deviceName;
+        _lastPlatform = platform;
+        _lastSubTag = subTag;
+
+        var list = (sources != null && sources.Count > 0)
+            ? sources.Select(s => s.Clone()).ToList()
+            : new List<PlayerState> { primaryPlayer.Clone() };
+        _lastSources = list;
+
+        // Resolve active source: respect user's manual pill pick while that source is still present
+        PlayerState chosen;
+        if (!string.IsNullOrEmpty(_userSelectedSourceId))
+        {
+            var matched = list.FirstOrDefault(s => string.Equals(s.SourceId, _userSelectedSourceId, StringComparison.OrdinalIgnoreCase));
+            if (matched != null)
+            {
+                chosen = matched;
+            }
+            else
+            {
+                _userSelectedSourceId = null;
+                chosen = list.FirstOrDefault(s => s.IsPlaying) ?? primaryPlayer.Clone();
+            }
+        }
+        else
+        {
+            chosen = list.FirstOrDefault(s => s.IsPlaying) ?? list[0];
+        }
+
+        RebuildSourceBarIfNeeded(list, chosen.SourceId, nowMs);
+        ApplyActivePlayerVisual(chosen, nowMs, snapAnimations);
+    }
+
+    private void RebuildSourceBarIfNeeded(List<PlayerState> sources, string activeSourceId, long nowMs)
+    {
+        if (sources.Count < 2)
+        {
+            _sourceBarBorder.Visibility = Visibility.Collapsed;
+            _lastSourceBarSignature = "";
+            return;
+        }
+
+        _sourceBarBorder.Visibility = Visibility.Visible;
+        var sig = string.Join("||", sources.Select(s => $"{s.SourceId}|{s.AppName}|{s.IsPlaying}|{string.Equals(s.SourceId, activeSourceId, StringComparison.OrdinalIgnoreCase)}"));
+        if (sig == _lastSourceBarSignature) return;
+        _lastSourceBarSignature = sig;
+
+        _sourceBarPanel.Children.Clear();
+        foreach (var src in sources)
+        {
+            var srcId = src.SourceId;
+            bool selected = string.Equals(srcId, activeSourceId, StringComparison.OrdinalIgnoreCase);
+            var label = string.IsNullOrWhiteSpace(src.AppName) ? "音源" : src.AppName;
+
+            var dot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = OpticalTheme.Brush(src.IsPlaying ? OpticalTheme.TerracottaHex : "#B8B0A3"),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var text = new TextBlock
+            {
+                Text = label,
+                FontSize = 11.5,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
+                Foreground = OpticalTheme.Brush(selected ? OpticalTheme.InkPrimaryHex : OpticalTheme.InkSecondaryHex),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            row.Children.Add(dot);
+            row.Children.Add(text);
+
+            var pill = new Border
+            {
+                Background = selected ? OpticalTheme.Brush("#FFFDF8") : System.Windows.Media.Brushes.Transparent,
+                BorderBrush = selected ? OpticalTheme.Brush(src.IsPlaying ? "#DF9E82" : "#DDD4C4") : System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8.5),
+                Padding = new Thickness(10, 4.5, 10, 4.5),
+                Margin = new Thickness(1.5),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Child = row
+            };
+            if (selected)
+            {
+                pill.Effect = new DropShadowEffect
+                {
+                    Color = OpticalTheme.ColorFromHex("#2A2118"),
+                    BlurRadius = 5,
+                    ShadowDepth = 1,
+                    Direction = 270,
+                    Opacity = 0.07
+                };
+            }
+
+            pill.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                _userSelectedSourceId = srcId;
+                var picked = _lastSources.FirstOrDefault(s => string.Equals(s.SourceId, srcId, StringComparison.OrdinalIgnoreCase));
+                if (picked != null)
+                {
+                    RebuildSourceBarIfNeeded(_lastSources, picked.SourceId, ProtocolJson.NowMillis());
+                    ApplyActivePlayerVisual(picked, ProtocolJson.NowMillis(), snapAnimations: false);
+                }
+            };
+
+            _sourceBarPanel.Children.Add(pill);
+        }
+    }
+
+    private void ApplyActivePlayerVisual(PlayerState player, long nowMs, bool snapAnimations)
+    {
+        _activePlayer = player.Clone();
         _isPlayingVisual = player.IsPlaying;
 
-        string platformLabel = ProtocolJson.PlatformDisplayName(platform).ToUpperInvariant();
-        _metaLeftText.Text = $"{deviceName} · {platformLabel} · {subTag}";
-        _liveDot.Fill = OpticalTheme.Brush(player.IsPlaying ? OpticalTheme.TerracottaHex : (subTag == "本机" ? "#A39B8F" : OpticalTheme.SageHex));
+        string platformLabel = ProtocolJson.PlatformDisplayName(_lastPlatform).ToUpperInvariant();
+        _metaLeftText.Text = $"{_lastDeviceName} · {platformLabel} · {_lastSubTag}";
+        _liveDot.Fill = OpticalTheme.Brush(player.IsPlaying ? OpticalTheme.TerracottaHex : (_lastSubTag == "本机" ? "#A39B8F" : OpticalTheme.SageHex));
 
         _appLabelText.Text = string.IsNullOrWhiteSpace(player.AppName) ? "" : player.AppName;
         _appLabelText.Foreground = OpticalTheme.Brush(player.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkMutedHex);
@@ -315,12 +455,12 @@ internal sealed class PlayerDeckCard
     public void TickTimeline(long nowMs, bool snapImmediately)
     {
         if (_scrubber.IsDragging) return;
-        var maxDur = Math.Max(1.0, _lastPlayer.Duration > 0 ? _lastPlayer.Duration : 300.0);
-        var pos = Math.Min(maxDur, _lastPlayer.LivePosition(nowMs));
-        _scrubber.SetTargetState(pos, maxDur, _lastPlayer.IsPlaying, snapImmediately);
+        var maxDur = Math.Max(1.0, _activePlayer.Duration > 0 ? _activePlayer.Duration : 300.0);
+        var pos = Math.Min(maxDur, _activePlayer.LivePosition(nowMs));
+        _scrubber.SetTargetState(pos, maxDur, _activePlayer.IsPlaying, snapImmediately);
         _posText.Text = ProtocolJson.FormatSeconds(pos);
-        _posText.Foreground = OpticalTheme.Brush(_lastPlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
-        _durText.Text = _lastPlayer.Duration > 0 ? ProtocolJson.FormatSeconds(_lastPlayer.Duration) : "--:--";
+        _posText.Foreground = OpticalTheme.Brush(_activePlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
+        _durText.Text = _activePlayer.Duration > 0 ? ProtocolJson.FormatSeconds(_activePlayer.Duration) : "--:--";
     }
 
     public void StepForegroundFrame(double timeSec, double dt)

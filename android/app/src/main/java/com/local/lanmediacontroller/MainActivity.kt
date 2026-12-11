@@ -22,6 +22,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -560,9 +561,9 @@ class MainActivity : Activity() {
         scanIcon.setTint(Color.parseColor(if (SyncEngine.isScanning) OpticalTheme.TERRACOTTA else OpticalTheme.INK_PRIMARY))
 
         val desired = ArrayList<CardData>()
-        desired.add(CardData(SyncEngine.deviceId, SyncEngine.deviceName, "android", "本机", SyncEngine.localPlayer))
+        desired.add(CardData(SyncEngine.deviceId, SyncEngine.deviceName, "android", "本机", SyncEngine.localPlayer, SyncEngine.localSources))
         for (p in peers) {
-            desired.add(CardData(p.deviceId, p.alias, p.platform, p.ip.ifBlank { "局域网" }, p.player))
+            desired.add(CardData(p.deviceId, p.alias, p.platform, p.ip.ifBlank { "局域网" }, p.player, p.sources))
         }
 
         val desiredIds = desired.map { it.id }.toSet()
@@ -589,11 +590,14 @@ class MainActivity : Activity() {
         val name: String,
         val platform: String,
         val subTag: String,
-        val player: PlayerState
+        val player: PlayerState,
+        val sources: List<PlayerState>
     )
 
     private inner class PlayerDeckHolder(private val targetId: String) {
         val root: LinearLayout
+        private val sourceBarScroll: HorizontalScrollView
+        private val sourceBarRow: LinearLayout
         private val turntable: TurntableView
         private val liveDot: View
         private val metaLeftText: TextView
@@ -607,7 +611,11 @@ class MainActivity : Activity() {
         private val toggleIcon: VectorIconView
         private val toggleText: TextView
 
+        private var lastItem: CardData? = null
+        private var lastSources: List<PlayerState> = emptyList()
         private var lastPlayer = PlayerState()
+        private var selectedSourceId: String? = null
+        private var lastSourceBarSig: String = ""
 
         init {
             root = LinearLayout(this@MainActivity).apply {
@@ -619,6 +627,23 @@ class MainActivity : Activity() {
                     bottomMargin = dp(15)
                 }
             }
+
+            // Option 1: Recessed Oat-Linen In-Card Source Switcher (shown ONLY when >= 2 active sources)
+            sourceBarRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+            }
+            sourceBarScroll = HorizontalScrollView(this@MainActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                visibility = View.GONE
+                background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.RECESSED_WELL, 11f, OpticalTheme.HAIRLINE)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(13)
+                }
+                addView(sourceBarRow)
+            }
+            root.addView(sourceBarScroll)
 
             // Hero Row: Live Turntable Platter + Editorial Serif Track Typography
             val heroRow = LinearLayout(this@MainActivity).apply {
@@ -700,7 +725,7 @@ class MainActivity : Activity() {
                     syncChoreographer()
                 },
                 onCommit = { sec ->
-                    SyncEngine.sendCommand(targetId, "seek", sec)
+                    SyncEngine.sendCommand(targetId, "seek", sec, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId })
                     syncChoreographer()
                 }
             ).apply {
@@ -742,7 +767,7 @@ class MainActivity : Activity() {
             }
 
             val prevWrap = buildOatKeycapButton(VectorGlyph.PREV, "上一章", iconFirst = true) {
-                SyncEngine.sendCommand(targetId, "prev", 0.0)
+                SyncEngine.sendCommand(targetId, "prev", 0.0, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId })
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, dp(45), 1f).apply { marginEnd = dp(9) }
             }
@@ -765,11 +790,11 @@ class MainActivity : Activity() {
                 addView(toggleIcon)
                 addView(toggleText)
                 OpticalTheme.attachKeycapPress(this)
-                setOnClickListener { SyncEngine.sendCommand(targetId, "toggle", 0.0) }
+                setOnClickListener { SyncEngine.sendCommand(targetId, "toggle", 0.0, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId }) }
             }
 
             val nextWrap = buildOatKeycapButton(VectorGlyph.NEXT, "下一章", iconFirst = false) {
-                SyncEngine.sendCommand(targetId, "next", 0.0)
+                SyncEngine.sendCommand(targetId, "next", 0.0, lastPlayer.sourceId.ifEmpty { lastPlayer.effectiveSourceId })
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, dp(45), 1f)
             }
@@ -825,38 +850,113 @@ class MainActivity : Activity() {
         }
 
         fun update(item: CardData, nowMs: Long, snapAnimations: Boolean) {
-            lastPlayer = item.player
+            lastItem = item
+            val list = if (item.sources.isNotEmpty()) item.sources else listOf(item.player)
+            lastSources = list
+
+            val sel = selectedSourceId
+            val chosen = if (!sel.isNullOrEmpty()) {
+                val matched = list.firstOrNull { it.effectiveSourceId == sel }
+                if (matched != null) matched else {
+                    selectedSourceId = null
+                    list.firstOrNull { it.isPlaying } ?: item.player
+                }
+            } else {
+                list.firstOrNull { it.isPlaying } ?: list[0]
+            }
+
+            rebuildSourceBarIfNeeded(list, chosen.effectiveSourceId)
+            applyActiveSource(item, chosen, nowMs, snapAnimations)
+        }
+
+        private fun rebuildSourceBarIfNeeded(sources: List<PlayerState>, activeKey: String) {
+            if (sources.size < 2) {
+                sourceBarScroll.visibility = View.GONE
+                lastSourceBarSig = ""
+                return
+            }
+            sourceBarScroll.visibility = View.VISIBLE
+            val sig = sources.joinToString("||") { "${it.effectiveSourceId}|${it.appName}|${it.isPlaying}|${it.effectiveSourceId == activeKey}" }
+            if (sig == lastSourceBarSig) return
+            lastSourceBarSig = sig
+
+            sourceBarRow.removeAllViews()
+            for (src in sources) {
+                val key = src.effectiveSourceId
+                val selected = (key == activeKey)
+                val pill = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = if (selected) {
+                        OpticalTheme.roundedBg(
+                            this@MainActivity,
+                            OpticalTheme.DECK_TOP,
+                            8.5f,
+                            if (src.isPlaying) "#DF9E82" else "#DDD4C4"
+                        )
+                    } else null
+                    elevation = if (selected) dpf(1f) else 0f
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(3)
+                    }
+                    addView(View(this@MainActivity).apply {
+                        background = OpticalTheme.roundedBg(this@MainActivity, if (src.isPlaying) OpticalTheme.TERRACOTTA else "#B8B0A3", 3f)
+                        layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) }
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = src.appName.ifBlank { "音源" }
+                        textSize = 11.5f
+                        setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(Color.parseColor(if (selected) OpticalTheme.INK_PRIMARY else OpticalTheme.INK_SECONDARY))
+                        maxLines = 1
+                    })
+                    setOnClickListener {
+                        selectedSourceId = key
+                        val curItem = lastItem ?: return@setOnClickListener
+                        val picked = lastSources.firstOrNull { it.effectiveSourceId == key } ?: return@setOnClickListener
+                        rebuildSourceBarIfNeeded(lastSources, key)
+                        applyActiveSource(curItem, picked, System.currentTimeMillis(), snapAnimations = false)
+                        syncChoreographer()
+                    }
+                }
+                sourceBarRow.addView(pill)
+            }
+        }
+
+        private fun applyActiveSource(item: CardData, player: PlayerState, nowMs: Long, snapAnimations: Boolean) {
+            lastPlayer = player
             val plat = FormatUtil.platformDisplayName(item.platform).uppercase()
             metaLeftText.text = "${item.name} · $plat · ${item.subTag}"
             liveDot.background = OpticalTheme.roundedBg(
                 this@MainActivity,
-                if (item.player.isPlaying) OpticalTheme.TERRACOTTA else if (item.subTag == "本机") "#A39B8F" else OpticalTheme.SAGE,
+                if (player.isPlaying) OpticalTheme.TERRACOTTA else if (item.subTag == "本机") "#A39B8F" else OpticalTheme.SAGE,
                 3f
             )
 
-            appLabelText.text = item.player.appName
-            appLabelText.setTextColor(Color.parseColor(if (item.player.isPlaying) OpticalTheme.TERRACOTTA else OpticalTheme.INK_MUTED))
+            appLabelText.text = player.appName
+            appLabelText.setTextColor(Color.parseColor(if (player.isPlaying) OpticalTheme.TERRACOTTA else OpticalTheme.INK_MUTED))
 
-            if (!item.player.hasMedia && item.player.title.isBlank() && item.player.appName.isBlank()) {
+            if (!player.hasMedia && player.title.isBlank() && player.appName.isBlank()) {
                 titleText.text = "等待唱片落针"
                 titleText.setTextColor(Color.parseColor(OpticalTheme.INK_MUTED))
                 artistText.text = "在任意设备上播放音乐或有声书即可同步"
             } else {
-                titleText.text = item.player.title.ifBlank { if (item.player.isPlaying) "正在播放" else "已暂停" }
+                titleText.text = player.title.ifBlank { if (player.isPlaying) "正在播放" else "已暂停" }
                 titleText.setTextColor(Color.parseColor(OpticalTheme.INK_PRIMARY))
-                artistText.text = item.player.artist.ifBlank {
-                    item.player.appName.ifBlank { if (item.player.isPlaying) "正在播放" else "已暂停" }
+                artistText.text = player.artist.ifBlank {
+                    player.appName.ifBlank { if (player.isPlaying) "正在播放" else "已暂停" }
                 }
             }
 
-            turntable.setPlaying(item.player.isPlaying, snapAnimations)
+            turntable.setPlaying(player.isPlaying, snapAnimations)
 
-            toggleIcon.setGlyph(if (item.player.isPlaying) VectorGlyph.PAUSE else VectorGlyph.PLAY, Color.parseColor("#FFFDF8"))
-            toggleText.text = if (item.player.isPlaying) "暂停" else "播放"
-            toggleWrap.background = OpticalTheme.heroKeycapDrawable(this@MainActivity, item.player.isPlaying)
+            toggleIcon.setGlyph(if (player.isPlaying) VectorGlyph.PAUSE else VectorGlyph.PLAY, Color.parseColor("#FFFDF8"))
+            toggleText.text = if (player.isPlaying) "暂停" else "播放"
+            toggleWrap.background = OpticalTheme.heroKeycapDrawable(this@MainActivity, player.isPlaying)
 
-            root.background = OpticalTheme.deckSurfaceDrawable(this@MainActivity, item.player.isPlaying)
-            root.elevation = dpf(if (item.player.isPlaying) 5f else 2.5f)
+            root.background = OpticalTheme.deckSurfaceDrawable(this@MainActivity, player.isPlaying)
+            root.elevation = dpf(if (player.isPlaying) 5f else 2.5f)
 
             tickTimeline(nowMs, snapAnimations)
         }

@@ -12,6 +12,7 @@ final class SyncEngine: ObservableObject {
     @Published var displayedLanName: String = "正在检测局域网..."
     @Published var localIP: String = ""
     @Published var localPlayer: PlayerState = PlayerState()
+    @Published var localSources: [PlayerState] = []
     @Published var nearbyPeers: [DeviceRecord] = []
     @Published var isScanning: Bool = false
     @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
@@ -83,10 +84,11 @@ final class SyncEngine: ObservableObject {
         startUDP()
         startHTTPServer(startingPort: Int(Self.defaultPort))
 
-        mediaController.onStateChanged = { [weak self] state in
+        mediaController.onStateChanged = { [weak self] primary, sources in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.localPlayer = state
+                self.localPlayer = primary
+                self.localSources = sources
                 self.syncAllKnownPeers()
             }
         }
@@ -197,10 +199,11 @@ final class SyncEngine: ObservableObject {
         return false
     }
 
-    func sendCommand(to targetDeviceId: String, action: String, position: Double = 0) {
+    func sendCommand(to targetDeviceId: String, action: String, position: Double = 0, sourceId: String? = nil) {
+        let sid = sourceId ?? ""
         if targetDeviceId == deviceId {
-            applyOptimistic(player: &localPlayer, action: action, position: position)
-            mediaController.execute(action: action, position: position)
+            applyOptimisticToDevice(primary: &localPlayer, sources: &localSources, sourceId: sid, action: action, position: position)
+            mediaController.execute(action: action, position: position, sourceId: sid)
             syncAllKnownPeers()
             return
         }
@@ -208,6 +211,7 @@ final class SyncEngine: ObservableObject {
         let cmd = CommandPacket(
             cmdId: "cmd-\(UUID().uuidString.prefix(8).lowercased())",
             targetDeviceId: targetDeviceId,
+            sourceId: sid.isEmpty ? nil : sid,
             action: action,
             position: position,
             ts: nowMillis()
@@ -217,7 +221,7 @@ final class SyncEngine: ObservableObject {
         var peerIP = ""
         var peerPort = Int(Self.defaultPort)
         if var peer = peersById[targetDeviceId] {
-            applyOptimistic(player: &peer.player, action: action, position: position)
+            applyOptimisticToDevice(primary: &peer.player, sources: &peer.sources, sourceId: sid, action: action, position: position)
             peersById[targetDeviceId] = peer
             publishSortedPeers()
             peerIP = peer.ip
@@ -274,6 +278,7 @@ final class SyncEngine: ObservableObject {
             port: httpPort,
             ts: nowMillis(),
             player: localPlayer,
+            sources: localSources.isEmpty ? nil : localSources,
             pendingCommands: pending
         )
     }
@@ -302,6 +307,18 @@ final class SyncEngine: ObservableObject {
         } else {
             displayedLanName = "本地局域网"
         }
+    }
+
+    private func applyOptimisticToDevice(primary: inout PlayerState, sources: inout [PlayerState], sourceId: String, action: String, position: Double) {
+        let key = sourceId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !key.isEmpty, let idx = sources.firstIndex(where: { $0.effectiveSourceId == key }) {
+            applyOptimistic(player: &sources[idx], action: action, position: position)
+            if primary.effectiveSourceId == key {
+                applyOptimistic(player: &primary, action: action, position: position)
+            }
+            return
+        }
+        applyOptimistic(player: &primary, action: action, position: position)
     }
 
     private func applyOptimistic(player: inout PlayerState, action: String, position: Double) {
@@ -595,7 +612,8 @@ final class SyncEngine: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player
+                player: pkt.player,
+                sources: pkt.sources ?? []
             )
         } else {
             peersById[pkt.deviceId] = DeviceRecord(
@@ -608,7 +626,8 @@ final class SyncEngine: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player
+                player: pkt.player,
+                sources: pkt.sources ?? []
             )
         }
         publishSortedPeers()
@@ -629,8 +648,9 @@ final class SyncEngine: ObservableObject {
         guard !executedCmdIds.contains(cmd.cmdId) else { return }
         executedCmdIds.insert(cmd.cmdId)
 
-        applyOptimistic(player: &localPlayer, action: cmd.action, position: cmd.position)
-        mediaController.execute(action: cmd.action, position: cmd.position)
+        let sid = cmd.sourceId ?? ""
+        applyOptimisticToDevice(primary: &localPlayer, sources: &localSources, sourceId: sid, action: cmd.action, position: cmd.position)
+        mediaController.execute(action: cmd.action, position: cmd.position, sourceId: sid)
         syncAllKnownPeers()
     }
 

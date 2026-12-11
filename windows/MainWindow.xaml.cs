@@ -288,14 +288,14 @@ public partial class MainWindow : Window
         ScanBtn.BorderBrush = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : "#DCD3C3");
         ScanIconPath.Stroke = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
 
-        var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player)>
+        var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player, List<PlayerState> sources)>
         {
-            (_engine.DeviceId, _engine.DeviceName, "windows", "本机", _engine.GetLocalPlayerSnapshot())
+            (_engine.DeviceId, _engine.DeviceName, "windows", "本机", _engine.GetLocalPlayerSnapshot(), _engine.GetLocalSourcesSnapshot())
         };
         foreach (var p in peers)
         {
             var tag = string.IsNullOrEmpty(p.Ip) ? "局域网" : p.Ip;
-            desired.Add((p.DeviceId, p.Alias, p.Platform, tag, p.Player));
+            desired.Add((p.DeviceId, p.Alias, p.Platform, tag, p.Player, p.Sources));
         }
 
         var desiredIds = desired.Select(d => d.id).ToHashSet();
@@ -319,11 +319,11 @@ public partial class MainWindow : Window
                 card = new PlayerDeckCard(
                     oatStyle,
                     heroStyle,
-                    (action, pos) => _engine.SendCommand(targetId, action, pos));
+                    (action, pos, sourceId) => _engine.SendCommand(targetId, action, pos, sourceId));
                 _cards[targetId] = card;
                 PlayersContainer.Children.Add(card.Root);
             }
-            card.Update(item.alias, item.platform, item.subTag, item.player, now, snap);
+            card.Update(item.alias, item.platform, item.subTag, item.player, item.sources, now, snap);
         }
     }
 }

@@ -21,6 +21,7 @@ enum IOSPlatformType: String, Codable {
 }
 
 struct IOSPlayerState: Codable, Equatable {
+    var sourceId: String? = nil
     var appName: String = ""
     var title: String = ""
     var artist: String = ""
@@ -29,6 +30,11 @@ struct IOSPlayerState: Codable, Equatable {
     var duration: Double = 0
     var hasMedia: Bool = false
     var updatedAt: Int64 = iosNowMillis()
+
+    var effectiveSourceId: String {
+        let s = (sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? appName.lowercased() : s.lowercased()
+    }
 
     func livePosition(nowMs: Int64) -> Double {
         guard hasMedia || duration > 0 else { return 0 }
@@ -50,6 +56,7 @@ struct IOSCommandPacket: Codable, Equatable {
     var v: Int = 3
     var cmdId: String
     var targetDeviceId: String
+    var sourceId: String? = nil
     var action: String
     var position: Double
     var ts: Int64
@@ -67,6 +74,7 @@ struct IOSDeviceAnnouncement: Codable {
     var port: Int
     var ts: Int64
     var player: IOSPlayerState
+    var sources: [IOSPlayerState]? = nil
     var pendingCommands: [IOSCommandPacket]?
 }
 
@@ -81,6 +89,7 @@ struct IOSDeviceRecord: Identifiable, Equatable {
     var lastSeen: Int64
     var lastPacketTs: Int64
     var player: IOSPlayerState
+    var sources: [IOSPlayerState] = []
 }
 
 func iosNowMillis() -> Int64 {
@@ -640,7 +649,8 @@ final class MediaRemoteBridge: ObservableObject {
         return false
     }
 
-    func sendCommand(to targetDeviceId: String, action: String, position: Double = 0) {
+    func sendCommand(to targetDeviceId: String, action: String, position: Double = 0, sourceId: String? = nil) {
+        let sid = (sourceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if targetDeviceId == deviceId {
             applyOptimistic(player: &localPlayer, action: action, position: position)
             mediaController.executeCommand(action: action, position: position)
@@ -651,6 +661,7 @@ final class MediaRemoteBridge: ObservableObject {
         let cmd = IOSCommandPacket(
             cmdId: "cmd-\(UUID().uuidString.prefix(8).lowercased())",
             targetDeviceId: targetDeviceId,
+            sourceId: sid.isEmpty ? nil : sid,
             action: action,
             position: position,
             ts: iosNowMillis()
@@ -660,7 +671,7 @@ final class MediaRemoteBridge: ObservableObject {
         var peerIP = ""
         var peerPort = Int(Self.defaultPort)
         if var peer = peersById[targetDeviceId] {
-            applyOptimistic(player: &peer.player, action: action, position: position)
+            applyOptimisticToDevice(primary: &peer.player, sources: &peer.sources, sourceId: sid, action: action, position: position)
             peersById[targetDeviceId] = peer
             publishSortedPeers()
             peerIP = peer.ip
@@ -742,6 +753,18 @@ final class MediaRemoteBridge: ObservableObject {
         } else {
             displayedLanName = "本地局域网"
         }
+    }
+
+    private func applyOptimisticToDevice(primary: inout IOSPlayerState, sources: inout [IOSPlayerState], sourceId: String, action: String, position: Double) {
+        let key = sourceId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !key.isEmpty, let idx = sources.firstIndex(where: { $0.effectiveSourceId == key }) {
+            applyOptimistic(player: &sources[idx], action: action, position: position)
+            if primary.effectiveSourceId == key {
+                applyOptimistic(player: &primary, action: action, position: position)
+            }
+            return
+        }
+        applyOptimistic(player: &primary, action: action, position: position)
     }
 
     private func applyOptimistic(player: inout IOSPlayerState, action: String, position: Double) {
@@ -1025,7 +1048,8 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player
+                player: pkt.player,
+                sources: pkt.sources ?? []
             )
         } else {
             peersById[pkt.deviceId] = IOSDeviceRecord(
@@ -1038,7 +1062,8 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player
+                player: pkt.player,
+                sources: pkt.sources ?? []
             )
         }
         publishSortedPeers()

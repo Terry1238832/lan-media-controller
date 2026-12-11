@@ -35,6 +35,7 @@ public static class ProtocolJson
 
 public sealed class PlayerState
 {
+    public string SourceId { get; set; } = "";
     public string AppName { get; set; } = "";
     public string Title { get; set; } = "";
     public string Artist { get; set; } = "";
@@ -70,6 +71,7 @@ public sealed class PlayerState
 
     public PlayerState Clone() => new()
     {
+        SourceId = SourceId,
         AppName = AppName,
         Title = Title,
         Artist = Artist,
@@ -86,6 +88,7 @@ public sealed class CommandPacket
     public int V { get; set; } = 3;
     public string CmdId { get; set; } = "";
     public string TargetDeviceId { get; set; } = "";
+    public string SourceId { get; set; } = "";
     public string Action { get; set; } = "toggle";
     public double Position { get; set; }
     public long Ts { get; set; }
@@ -104,6 +107,7 @@ public sealed class DeviceAnnouncement
     public int Port { get; set; } = 53318;
     public long Ts { get; set; }
     public PlayerState Player { get; set; } = new();
+    public List<PlayerState>? Sources { get; set; }
     public List<CommandPacket>? PendingCommands { get; set; }
 }
 
@@ -119,6 +123,7 @@ public sealed class DeviceRecord
     public long LastSeen { get; set; }
     public long LastPacketTs { get; set; }
     public PlayerState Player { get; set; } = new();
+    public List<PlayerState> Sources { get; set; } = new();
 }
 
 public sealed class AppConfig

@@ -1,11 +1,13 @@
 package com.local.lanmediacontroller
 
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
 data class PlayerState(
+    val sourceId: String = "",
     val appName: String = "",
     val title: String = "",
     val artist: String = "",
@@ -15,6 +17,9 @@ data class PlayerState(
     val hasMedia: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
+    val effectiveSourceId: String
+        get() = sourceId.trim().ifEmpty { appName.trim() }.lowercase()
+
     fun livePosition(nowMs: Long): Double {
         if (!hasMedia && duration <= 0.0) return 0.0
         val base = max(0.0, position)
@@ -38,6 +43,7 @@ data class PlayerState(
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
+        if (sourceId.isNotEmpty()) put("sourceId", sourceId)
         put("appName", appName)
         put("title", title)
         put("artist", artist)
@@ -52,6 +58,7 @@ data class PlayerState(
         fun fromJson(obj: JSONObject?): PlayerState {
             if (obj == null) return PlayerState()
             return PlayerState(
+                sourceId = obj.optString("sourceId", ""),
                 appName = obj.optString("appName", ""),
                 title = obj.optString("title", ""),
                 artist = obj.optString("artist", ""),
@@ -62,12 +69,22 @@ data class PlayerState(
                 updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
             )
         }
+
+        fun listFromJson(arr: JSONArray?): List<PlayerState> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            val out = ArrayList<PlayerState>(arr.length())
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { out.add(fromJson(it)) }
+            }
+            return out
+        }
     }
 }
 
 data class CommandPacket(
     val cmdId: String,
     val targetDeviceId: String,
+    val sourceId: String = "",
     val action: String,
     val position: Double,
     val ts: Long
@@ -76,6 +93,7 @@ data class CommandPacket(
         put("v", 3)
         put("cmdId", cmdId)
         put("targetDeviceId", targetDeviceId)
+        if (sourceId.isNotEmpty()) put("sourceId", sourceId)
         put("action", action)
         put("position", position)
         put("ts", ts)
@@ -85,6 +103,7 @@ data class CommandPacket(
         fun fromJson(obj: JSONObject): CommandPacket = CommandPacket(
             cmdId = obj.optString("cmdId", ""),
             targetDeviceId = obj.optString("targetDeviceId", ""),
+            sourceId = obj.optString("sourceId", ""),
             action = obj.optString("action", "toggle"),
             position = obj.optDouble("position", 0.0).takeIf { !it.isNaN() } ?: 0.0,
             ts = obj.optLong("ts", 0L)
@@ -102,7 +121,8 @@ data class DeviceRecord(
     val port: Int,
     val lastSeen: Long,
     val lastPacketTs: Long,
-    val player: PlayerState
+    val player: PlayerState,
+    val sources: List<PlayerState> = emptyList()
 )
 
 object FormatUtil {

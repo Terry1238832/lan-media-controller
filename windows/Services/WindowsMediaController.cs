@@ -16,12 +16,14 @@ public sealed class WindowsMediaController : IDisposable
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
-    private GlobalSystemMediaTransportControlsSession? _attachedSession;
+    private readonly List<GlobalSystemMediaTransportControlsSession> _attachedSessions = new();
+    private readonly Dictionary<string, GlobalSystemMediaTransportControlsSession> _sessionsById = new();
+    private readonly object _sessionsLock = new();
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private System.Threading.Timer? _reconcileTimer;
     private bool _disposed;
 
-    public event Action<PlayerState>? StateChanged;
+    public event Action<PlayerState, List<PlayerState>>? StateChanged;
 
     public async Task StartAsync()
     {
@@ -58,60 +60,100 @@ public sealed class WindowsMediaController : IDisposable
         _ = RefreshNowAsync();
     }
 
-    private GlobalSystemMediaTransportControlsSession? SelectActiveSession()
+    private void SyncAttachedSessions(IReadOnlyList<GlobalSystemMediaTransportControlsSession> currentSessions)
     {
-        if (_manager == null) return null;
+        foreach (var old in _attachedSessions)
+        {
+            if (!currentSessions.Any(s => ReferenceEquals(s, old)))
+            {
+                try
+                {
+                    old.MediaPropertiesChanged -= OnSessionPropertyChanged;
+                    old.PlaybackInfoChanged -= OnSessionPropertyChanged;
+                    old.TimelinePropertiesChanged -= OnSessionPropertyChanged;
+                }
+                catch { }
+            }
+        }
+        _attachedSessions.RemoveAll(old => !currentSessions.Any(s => ReferenceEquals(s, old)));
+
+        foreach (var s in currentSessions)
+        {
+            if (!_attachedSessions.Any(existing => ReferenceEquals(existing, s)))
+            {
+                try
+                {
+                    s.MediaPropertiesChanged += OnSessionPropertyChanged;
+                    s.PlaybackInfoChanged += OnSessionPropertyChanged;
+                    s.TimelinePropertiesChanged += OnSessionPropertyChanged;
+                    _attachedSessions.Add(s);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private async Task<PlayerState?> ReadSessionStateAsync(GlobalSystemMediaTransportControlsSession session, string sourceId)
+    {
         try
         {
-            var sessions = _manager.GetSessions();
-            if (sessions != null && sessions.Count > 0)
+            var appName = FriendlyAppName(session.SourceAppUserModelId ?? "");
+            var playback = session.GetPlaybackInfo();
+            var timeline = session.GetTimelineProperties();
+            var isPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+            string title = "";
+            string artist = "";
+            try
             {
-                // Prefer a session that is actively Playing right now
-                foreach (var s in sessions)
+                var props = await session.TryGetMediaPropertiesAsync();
+                if (props != null)
                 {
-                    try
+                    title = (props.Title ?? "").Trim();
+                    artist = (props.Artist ?? "").Trim();
+                }
+            }
+            catch { }
+
+            double duration = 0;
+            double position = 0;
+            long updatedAt = ProtocolJson.NowMillis();
+
+            if (timeline != null)
+            {
+                duration = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalSeconds);
+                position = Math.Max(0, (timeline.Position - timeline.StartTime).TotalSeconds);
+                if (timeline.LastUpdatedTime != DateTimeOffset.MinValue)
+                {
+                    var lastUpMs = timeline.LastUpdatedTime.ToUnixTimeMilliseconds();
+                    if (lastUpMs > 1_600_000_000_000L && lastUpMs <= updatedAt + 5000)
                     {
-                        var info = s.GetPlaybackInfo();
-                        if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                            return s;
+                        if (isPlaying)
+                        {
+                            var delta = Math.Max(0, (updatedAt - lastUpMs) / 1000.0);
+                            position = duration > 0 ? Math.Min(duration, position + delta) : (position + delta);
+                        }
                     }
-                    catch { }
                 }
             }
 
-            var current = _manager.GetCurrentSession();
-            if (current != null) return current;
-            if (sessions != null && sessions.Count > 0) return sessions[0];
-        }
-        catch { }
-        return null;
-    }
-
-    private void AttachSessionEvents(GlobalSystemMediaTransportControlsSession? session)
-    {
-        if (ReferenceEquals(_attachedSession, session)) return;
-
-        if (_attachedSession != null)
-        {
-            try
+            bool hasMedia = !string.IsNullOrEmpty(title) || !string.IsNullOrEmpty(appName) || duration > 0 || isPlaying;
+            return new PlayerState
             {
-                _attachedSession.MediaPropertiesChanged -= OnSessionPropertyChanged;
-                _attachedSession.PlaybackInfoChanged -= OnSessionPropertyChanged;
-                _attachedSession.TimelinePropertiesChanged -= OnSessionPropertyChanged;
-            }
-            catch { }
+                SourceId = sourceId,
+                AppName = appName,
+                Title = title,
+                Artist = artist,
+                IsPlaying = isPlaying,
+                Position = position,
+                Duration = duration,
+                HasMedia = hasMedia,
+                UpdatedAt = updatedAt
+            };
         }
-
-        _attachedSession = session;
-        if (_attachedSession != null)
+        catch
         {
-            try
-            {
-                _attachedSession.MediaPropertiesChanged += OnSessionPropertyChanged;
-                _attachedSession.PlaybackInfoChanged += OnSessionPropertyChanged;
-                _attachedSession.TimelinePropertiesChanged += OnSessionPropertyChanged;
-            }
-            catch { }
+            return null;
         }
     }
 
@@ -121,82 +163,126 @@ public sealed class WindowsMediaController : IDisposable
         if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
-            var session = SelectActiveSession();
-            AttachSessionEvents(session);
-
-            if (session != null)
+            if (_manager != null)
             {
-                var appName = FriendlyAppName(session.SourceAppUserModelId ?? "");
-                var playback = session.GetPlaybackInfo();
-                var timeline = session.GetTimelineProperties();
-                var isPlaying = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                IReadOnlyList<GlobalSystemMediaTransportControlsSession>? rawSessions = null;
+                GlobalSystemMediaTransportControlsSession? currentSys = null;
+                try { rawSessions = _manager.GetSessions(); } catch { }
+                try { currentSys = _manager.GetCurrentSession(); } catch { }
 
-                string title = "";
-                string artist = "";
-                try
+                var sessionList = new List<GlobalSystemMediaTransportControlsSession>();
+                if (rawSessions != null)
                 {
-                    var props = await session.TryGetMediaPropertiesAsync();
-                    if (props != null)
-                    {
-                        title = (props.Title ?? "").Trim();
-                        artist = (props.Artist ?? "").Trim();
-                    }
+                    foreach (var s in rawSessions) sessionList.Add(s);
                 }
-                catch { }
-
-                double duration = 0;
-                double position = 0;
-                long updatedAt = ProtocolJson.NowMillis();
-
-                if (timeline != null)
+                if (currentSys != null && !sessionList.Any(s => ReferenceEquals(s, currentSys)))
                 {
-                    duration = Math.Max(0, (timeline.EndTime - timeline.StartTime).TotalSeconds);
-                    position = Math.Max(0, (timeline.Position - timeline.StartTime).TotalSeconds);
-                    if (timeline.LastUpdatedTime != DateTimeOffset.MinValue)
-                    {
-                        var lastUpMs = timeline.LastUpdatedTime.ToUnixTimeMilliseconds();
-                        if (lastUpMs > 1_600_000_000_000L && lastUpMs <= updatedAt + 5000)
-                        {
-                            if (isPlaying)
-                            {
-                                var delta = Math.Max(0, (updatedAt - lastUpMs) / 1000.0);
-                                position = duration > 0 ? Math.Min(duration, position + delta) : (position + delta);
-                            }
-                        }
-                    }
+                    sessionList.Add(currentSys);
                 }
 
-                var state = new PlayerState
+                SyncAttachedSessions(sessionList);
+
+                var nextMap = new Dictionary<string, GlobalSystemMediaTransportControlsSession>(StringComparer.OrdinalIgnoreCase);
+                var states = new List<PlayerState>();
+                var countsByBase = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                string? currentSysSourceId = null;
+
+                foreach (var s in sessionList)
                 {
-                    AppName = appName,
-                    Title = title,
-                    Artist = artist,
-                    IsPlaying = isPlaying,
-                    Position = position,
-                    Duration = duration,
-                    HasMedia = !string.IsNullOrEmpty(title) || !string.IsNullOrEmpty(appName) || duration > 0 || isPlaying,
-                    UpdatedAt = updatedAt
-                };
-                StateChanged?.Invoke(state);
-                return;
+                    var rawAumid = (s.SourceAppUserModelId ?? "unknown").Trim();
+                    var baseKey = rawAumid.ToLowerInvariant();
+                    countsByBase.TryGetValue(baseKey, out int idx);
+                    idx++;
+                    countsByBase[baseKey] = idx;
+                    var sourceId = idx == 1 ? baseKey : $"{baseKey}#{idx}";
+
+                    var st = await ReadSessionStateAsync(s, sourceId);
+                    if (st == null) continue;
+                    if (idx > 1 && !string.IsNullOrEmpty(st.AppName))
+                        st.AppName = $"{st.AppName} ({idx})";
+
+                    nextMap[sourceId] = s;
+                    states.Add(st);
+                    if (currentSys != null && ReferenceEquals(s, currentSys))
+                        currentSysSourceId = sourceId;
+                }
+
+                // Filter out completely blank ghost sessions if real media sessions exist
+                var meaningful = states.Where(st => !string.IsNullOrEmpty(st.Title) || st.IsPlaying || st.Duration > 0).ToList();
+                if (meaningful.Count > 0)
+                    states = meaningful;
+
+                // Keep pill order STABLE alphabetically by AppName then SourceId so pills never jump when toggling play/pause
+                states = states
+                    .OrderBy(st => st.AppName, StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(st => st.SourceId, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                lock (_sessionsLock)
+                {
+                    _sessionsById.Clear();
+                    foreach (var kv in nextMap)
+                        _sessionsById[kv.Key] = kv.Value;
+                }
+
+                if (states.Count > 0)
+                {
+                    var primary = states.FirstOrDefault(st => st.IsPlaying)
+                        ?? (currentSysSourceId != null ? states.FirstOrDefault(st => st.SourceId == currentSysSourceId) : null)
+                        ?? states[0];
+
+                    StateChanged?.Invoke(primary.Clone(), states.Select(st => st.Clone()).ToList());
+                    return;
+                }
             }
 
             // Fallback: inspect running music player windows if SMTC has no session
             var fallback = TryDetectPlayerProcessWindow();
-            StateChanged?.Invoke(fallback);
+            var fallbackList = fallback.HasMedia ? new List<PlayerState> { fallback.Clone() } : new List<PlayerState>();
+            StateChanged?.Invoke(fallback, fallbackList);
         }
-        catch
-        {
-        }
+        catch { }
         finally
         {
             _refreshLock.Release();
         }
     }
 
-    public async Task ExecuteCommandAsync(string action, double positionSeconds = 0)
+    private GlobalSystemMediaTransportControlsSession? ResolveTargetSession(string? sourceId)
     {
-        var session = SelectActiveSession();
+        lock (_sessionsLock)
+        {
+            if (!string.IsNullOrWhiteSpace(sourceId) && _sessionsById.TryGetValue(sourceId.Trim(), out var exact))
+                return exact;
+        }
+
+        if (_manager == null) return null;
+        try
+        {
+            var sessions = _manager.GetSessions();
+            if (sessions != null)
+            {
+                foreach (var s in sessions)
+                {
+                    try
+                    {
+                        if (s.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                            return s;
+                    }
+                    catch { }
+                }
+            }
+            return _manager.GetCurrentSession() ?? sessions?.FirstOrDefault();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task ExecuteCommandAsync(string action, double positionSeconds = 0, string? sourceId = null)
+    {
+        var session = ResolveTargetSession(sourceId);
         bool handled = false;
 
         if (session != null)
@@ -225,7 +311,6 @@ public sealed class WindowsMediaController : IDisposable
                         var startOffset = timeline?.StartTime ?? TimeSpan.Zero;
                         var targetTicks = (startOffset + TimeSpan.FromSeconds(Math.Max(0, positionSeconds))).Ticks;
                         handled = await session.TryChangePlaybackPositionAsync(targetTicks);
-                        // Per user requirement: start playing after dragging progress bar
                         await session.TryPlayAsync();
                         break;
                 }
@@ -288,6 +373,7 @@ public sealed class WindowsMediaController : IDisposable
                             : winTitle;
                         return new PlayerState
                         {
+                            SourceId = procName.ToLowerInvariant(),
                             AppName = label,
                             Title = cleanTitle,
                             Artist = "",
@@ -336,7 +422,17 @@ public sealed class WindowsMediaController : IDisposable
     {
         _disposed = true;
         _reconcileTimer?.Dispose();
-        AttachSessionEvents(null);
+        foreach (var s in _attachedSessions)
+        {
+            try
+            {
+                s.MediaPropertiesChanged -= OnSessionPropertyChanged;
+                s.PlaybackInfoChanged -= OnSessionPropertyChanged;
+                s.TimelinePropertiesChanged -= OnSessionPropertyChanged;
+            }
+            catch { }
+        }
+        _attachedSessions.Clear();
         if (_manager != null)
         {
             try
