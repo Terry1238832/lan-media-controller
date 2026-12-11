@@ -23,9 +23,9 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import com.local.lanmediacontroller.ui.AcousticWaveView
-import com.local.lanmediacontroller.ui.OpticalDialMarkView
+import com.local.lanmediacontroller.ui.MiniTurntableEmblemView
 import com.local.lanmediacontroller.ui.OpticalTheme
+import com.local.lanmediacontroller.ui.TurntableView
 import com.local.lanmediacontroller.ui.VectorGlyph
 import com.local.lanmediacontroller.ui.VectorIconView
 import com.local.lanmediacontroller.ui.VernierDeckScrubber
@@ -49,7 +49,6 @@ class MainActivity : Activity() {
     private lateinit var manualIpEdit: EditText
     private lateinit var playersContainer: LinearLayout
 
-    // Strict Foreground-Only Animation Lifecycle State
     private var isForegroundResumed = false
     private var hasFocus = true
     private var isVisualsSuspended = false
@@ -84,7 +83,7 @@ class MainActivity : Activity() {
             val timeSec = frameTimeNanos / 1_000_000_000.0
 
             if (SyncEngine.isScanning) {
-                scanAngleDeg = (scanAngleDeg + (dt * 320.0).toFloat()) % 360f
+                scanAngleDeg = (scanAngleDeg + (dt * 300.0).toFloat()) % 360f
                 scanIcon.rotation = scanAngleDeg
             } else if (scanAngleDeg > 0.5f) {
                 scanAngleDeg = 0f
@@ -168,7 +167,6 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         isForegroundResumed = false
-        // Immediately cancel all 60fps animations & timers when leaving foreground
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         choreographerRunning = false
         mainHandler.removeCallbacks(ticker)
@@ -178,7 +176,6 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
-        // Completely unload player deck views in background to minimize memory & render overhead
         isVisualsSuspended = true
         SyncEngine.removeListener(syncListener)
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -213,7 +210,7 @@ class MainActivity : Activity() {
         }
         scroll.addView(root)
 
-        // Slim Architectural Console Header (NO bloated settings card on top!)
+        // Slim Listening Room Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -222,8 +219,8 @@ class MainActivity : Activity() {
             }
         }
 
-        header.addView(OpticalDialMarkView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(11) }
+        header.addView(MiniTurntableEmblemView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) }
         })
 
         val titleCol = LinearLayout(this).apply {
@@ -231,9 +228,9 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         headerTitleText = TextView(this).apply {
-            text = "局域网媒体控制"
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
+            text = "Listening Room"
+            textSize = 16.5f
+            setTypeface(Typeface.SERIF, Typeface.BOLD)
             setTextColor(Color.parseColor(OpticalTheme.INK_PRIMARY))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -246,8 +243,8 @@ class MainActivity : Activity() {
             }
         }
         subRow.addView(View(this).apply {
-            background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.COBALT, 3f)
-            layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply { marginEnd = dp(6) }
+            background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.SAGE, 3f)
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) }
         })
         lanSummaryText = TextView(this).apply {
             text = "正在检测局域网..."
@@ -261,14 +258,13 @@ class MainActivity : Activity() {
         titleCol.addView(subRow)
         header.addView(titleCol)
 
-        // Circular Radar Scan Icon Button
+        // Dead-Center Symmetric Refresh Circular Keycap
         scanIcon = VectorIconView(this, VectorGlyph.SCAN)
         scanBtnWrap = FrameLayout(this).apply {
-            background = OpticalTheme.roundedBg(this@MainActivity, "#FFFFFF", 19f, OpticalTheme.HAIRLINE)
-            elevation = dpf(1.5f)
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(8) }
-            addView(scanIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-            OpticalTheme.attachTactilePress(this, 0.92f)
+            background = OpticalTheme.circularKeycapDrawable(this@MainActivity, false)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(40)).apply { marginEnd = dp(8) }
+            addView(scanIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER).apply { bottomMargin = dp(1) })
+            OpticalTheme.attachKeycapPress(this)
             setOnClickListener {
                 SyncEngine.scanNearbyDevices()
                 syncChoreographer()
@@ -276,35 +272,29 @@ class MainActivity : Activity() {
         }
         header.addView(scanBtnWrap)
 
-        // Circular Preferences Drawer Toggle Button
+        // Centered Sliders Drawer Toggle Circular Keycap
         settingsIcon = VectorIconView(this, VectorGlyph.SLIDERS)
         settingsBtnWrap = FrameLayout(this).apply {
-            background = OpticalTheme.roundedBg(this@MainActivity, "#FFFFFF", 19f, OpticalTheme.HAIRLINE)
-            elevation = dpf(1.5f)
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
-            addView(settingsIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
-            OpticalTheme.attachTactilePress(this, 0.92f)
+            background = OpticalTheme.circularKeycapDrawable(this@MainActivity, false)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(40))
+            addView(settingsIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER).apply { bottomMargin = dp(1) })
+            OpticalTheme.attachKeycapPress(this)
             setOnClickListener {
                 val open = preferencesDrawer.visibility != View.VISIBLE
                 preferencesDrawer.visibility = if (open) View.VISIBLE else View.GONE
-                background = OpticalTheme.roundedBg(
-                    this@MainActivity,
-                    "#FFFFFF",
-                    19f,
-                    if (open) OpticalTheme.COBALT else OpticalTheme.HAIRLINE
-                )
-                settingsIcon.setTint(Color.parseColor(if (open) OpticalTheme.COBALT else OpticalTheme.INK_PRIMARY))
+                background = OpticalTheme.circularKeycapDrawable(this@MainActivity, open)
+                settingsIcon.setTint(Color.parseColor(if (open) OpticalTheme.TERRACOTTA else OpticalTheme.INK_PRIMARY))
             }
         }
         header.addView(settingsBtnWrap)
         root.addView(header)
 
-        // Notification Listener Permission Banner (shown only if not yet granted)
+        // Notification Listener Permission Banner
         permissionBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(11), dp(12), dp(11))
-            background = OpticalTheme.roundedBg(this@MainActivity, "#FFFFFF", 16f, "#94C8FF")
+            background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.DECK_TOP, 16f, OpticalTheme.ACTIVE_HAIRLINE)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(14)
             }
@@ -321,10 +311,10 @@ class MainActivity : Activity() {
                 stateListAnimator = null
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.COBALT, 10f)
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                minHeight = dp(34)
-                minimumHeight = dp(34)
+                background = OpticalTheme.heroKeycapDrawable(this@MainActivity, true, 10f)
+                setPadding(dp(12), dp(5), dp(12), dp(7))
+                minHeight = dp(36)
+                minimumHeight = dp(36)
                 setOnClickListener {
                     try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
                 }
@@ -332,12 +322,12 @@ class MainActivity : Activity() {
         }
         root.addView(permissionBanner)
 
-        // Collapsible Preferences Drawer (Hidden by default!)
+        // Collapsible Warm Linen Preferences Drawer
         preferencesDrawer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = OpticalTheme.roundedBg(this@MainActivity, "#FFFFFF", 18f, OpticalTheme.HAIRLINE)
+            background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.DECK_TOP, 18f, OpticalTheme.HAIRLINE)
             elevation = dpf(2f)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(16)
@@ -378,11 +368,11 @@ class MainActivity : Activity() {
             stateListAnimator = null
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(OpticalTheme.INK_PRIMARY))
-            background = OpticalTheme.tactileSecondaryDrawable(this@MainActivity, 11f)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-            OpticalTheme.attachTactilePress(this)
+            background = OpticalTheme.oatKeycapDrawable(this@MainActivity, 11f)
+            setPadding(dp(16), dp(5), dp(16), dp(7))
+            minHeight = dp(40)
+            minimumHeight = dp(40)
+            OpticalTheme.attachKeycapPress(this)
             setOnClickListener {
                 SyncEngine.saveDeviceName(deviceNameEdit.text.toString())
                 Toast.makeText(this@MainActivity, "已保存名称", Toast.LENGTH_SHORT).show()
@@ -393,7 +383,7 @@ class MainActivity : Activity() {
         preferencesDrawer.addView(nameRow)
 
         preferencesDrawer.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#EEF0F5"))
+            setBackgroundColor(Color.parseColor("#EAE3D6"))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { bottomMargin = dp(12) }
         })
 
@@ -401,10 +391,10 @@ class MainActivity : Activity() {
             text = "开机自启（后台零动画渲染）"
             textSize = 12.5f
             setTextColor(Color.parseColor(OpticalTheme.INK_SECONDARY))
-            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            thumbTintList = ColorStateList.valueOf(Color.parseColor("#FFFDF8"))
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.parseColor(OpticalTheme.COBALT), Color.parseColor("#D8DDE6"))
+                intArrayOf(Color.parseColor(OpticalTheme.TERRACOTTA), Color.parseColor("#D6CEC0"))
             )
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(12)
@@ -416,7 +406,7 @@ class MainActivity : Activity() {
         preferencesDrawer.addView(autoStartSwitch)
 
         preferencesDrawer.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#EEF0F5"))
+            setBackgroundColor(Color.parseColor("#EAE3D6"))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { bottomMargin = dp(12) }
         })
 
@@ -452,11 +442,11 @@ class MainActivity : Activity() {
             stateListAnimator = null
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = OpticalTheme.roundedBg(this@MainActivity, OpticalTheme.COBALT, 11f)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            minHeight = dp(38)
-            minimumHeight = dp(38)
-            OpticalTheme.attachTactilePress(this)
+            background = OpticalTheme.heroKeycapDrawable(this@MainActivity, true, 11f)
+            setPadding(dp(16), dp(5), dp(16), dp(7))
+            minHeight = dp(40)
+            minimumHeight = dp(40)
+            OpticalTheme.attachKeycapPress(this)
             setOnClickListener {
                 val target = manualIpEdit.text.toString()
                 SyncEngine.connectManualIp(target) { ok ->
@@ -491,13 +481,8 @@ class MainActivity : Activity() {
 
         permissionBanner.visibility = if (AndroidMediaController.isNotificationAccessGranted(this)) View.GONE else View.VISIBLE
 
-        scanBtnWrap.background = OpticalTheme.roundedBg(
-            this,
-            "#FFFFFF",
-            19f,
-            if (SyncEngine.isScanning) OpticalTheme.COBALT else OpticalTheme.HAIRLINE
-        )
-        scanIcon.setTint(Color.parseColor(if (SyncEngine.isScanning) OpticalTheme.COBALT else OpticalTheme.INK_PRIMARY))
+        scanBtnWrap.background = OpticalTheme.circularKeycapDrawable(this, SyncEngine.isScanning)
+        scanIcon.setTint(Color.parseColor(if (SyncEngine.isScanning) OpticalTheme.TERRACOTTA else OpticalTheme.INK_PRIMARY))
 
         val desired = ArrayList<CardData>()
         desired.add(CardData(SyncEngine.deviceId, SyncEngine.deviceName, "android", "本机", SyncEngine.localPlayer))
@@ -534,12 +519,12 @@ class MainActivity : Activity() {
 
     private inner class PlayerDeckHolder(private val targetId: String) {
         val root: LinearLayout
+        private val turntable: TurntableView
         private val liveDot: View
         private val metaLeftText: TextView
         private val appLabelText: TextView
         private val titleText: TextView
         private val artistText: TextView
-        private val waveView: AcousticWaveView
         private val scrubber: VernierDeckScrubber
         private val posText: TextView
         private val durText: TextView
@@ -552,46 +537,15 @@ class MainActivity : Activity() {
         init {
             root = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(19), dp(18), dp(19), dp(19))
+                setPadding(dp(18), dp(17), dp(18), dp(18))
                 background = OpticalTheme.deckSurfaceDrawable(this@MainActivity, false)
                 elevation = dpf(2.5f)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(14)
+                    bottomMargin = dp(15)
                 }
             }
 
-            // Row 1: Quiet Swiss Hardware Meta Line (NO noisy boxes!)
-            val metaRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(13)
-                }
-            }
-            liveDot = View(this@MainActivity).apply {
-                background = OpticalTheme.roundedBg(this@MainActivity, "#9AA4B2", 3f)
-                layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(8) }
-            }
-            metaLeftText = TextView(this@MainActivity).apply {
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(OpticalTheme.INK_SECONDARY))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
-            }
-            appLabelText = TextView(this@MainActivity).apply {
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(OpticalTheme.INK_MUTED))
-                maxLines = 1
-            }
-            metaRow.addView(liveDot)
-            metaRow.addView(metaLeftText)
-            metaRow.addView(appLabelText)
-            root.addView(metaRow)
-
-            // Row 2: Hero Split Title + Artist + Organic Acoustic Wave
+            // Hero Row: Live Turntable Platter + Editorial Serif Track Typography
             val heroRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -599,13 +553,48 @@ class MainActivity : Activity() {
                     bottomMargin = dp(14)
                 }
             }
-            val titleCol = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) }
+
+            turntable = TurntableView(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(74), dp(68)).apply { marginEnd = dp(13) }
             }
-            titleText = TextView(this@MainActivity).apply {
-                textSize = 18f
+
+            val infoCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val metaRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                }
+            }
+            liveDot = View(this@MainActivity).apply {
+                background = OpticalTheme.roundedBg(this@MainActivity, "#A39B8F", 3f)
+                layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(7) }
+            }
+            metaLeftText = TextView(this@MainActivity).apply {
+                textSize = 10.5f
                 setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(OpticalTheme.INK_SECONDARY))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            }
+            appLabelText = TextView(this@MainActivity).apply {
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(OpticalTheme.INK_MUTED))
+                maxLines = 1
+            }
+            metaRow.addView(liveDot)
+            metaRow.addView(metaLeftText)
+            metaRow.addView(appLabelText)
+
+            titleText = TextView(this@MainActivity).apply {
+                textSize = 18.5f
+                setTypeface(Typeface.SERIF, Typeface.BOLD)
                 setTextColor(Color.parseColor(OpticalTheme.INK_PRIMARY))
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -616,23 +605,23 @@ class MainActivity : Activity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(2)
+                    topMargin = dp(3)
                 }
             }
-            titleCol.addView(titleText)
-            titleCol.addView(artistText)
+            infoCol.addView(metaRow)
+            infoCol.addView(titleText)
+            infoCol.addView(artistText)
 
-            waveView = AcousticWaveView(this@MainActivity)
-            heroRow.addView(titleCol)
-            heroRow.addView(waveView)
+            heroRow.addView(turntable)
+            heroRow.addView(infoCol)
             root.addView(heroRow)
 
-            // Control 1: Precision Vernier Caliper Scrubber
+            // Control 1: Warm Terracotta Vernier Tape Scrubber
             scrubber = VernierDeckScrubber(
                 this@MainActivity,
                 onPreview = { sec ->
                     posText.text = FormatUtil.formatSeconds(sec)
-                    posText.setTextColor(Color.parseColor(OpticalTheme.COBALT))
+                    posText.setTextColor(Color.parseColor(OpticalTheme.TERRACOTTA))
                     syncChoreographer()
                 },
                 onCommit = { sec ->
@@ -649,7 +638,7 @@ class MainActivity : Activity() {
             val timeRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(15)
+                    bottomMargin = dp(14)
                     marginStart = dp(2)
                     marginEnd = dp(2)
                 }
@@ -671,43 +660,43 @@ class MainActivity : Activity() {
             timeRow.addView(durText)
             root.addView(timeRow)
 
-            // Controls 2, 3, 4: Sculpted Tactile Vector Transport Dock (ZERO emojis!)
+            // Controls 2, 3, 4: Tactile 3D Keycaps
             val btnRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
 
-            val prevWrap = buildSecondaryTransportButton(VectorGlyph.PREV, "上一章", iconFirst = true) {
+            val prevWrap = buildOatKeycapButton(VectorGlyph.PREV, "上一章", iconFirst = true) {
                 SyncEngine.sendCommand(targetId, "prev", 0.0)
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(9) }
+                layoutParams = LinearLayout.LayoutParams(0, dp(45), 1f).apply { marginEnd = dp(9) }
             }
 
-            toggleIcon = VectorIconView(this@MainActivity, VectorGlyph.PLAY, Color.WHITE).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(7) }
+            toggleIcon = VectorIconView(this@MainActivity, VectorGlyph.PLAY, Color.parseColor("#FFFDF8")).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(7) }
             }
             toggleText = TextView(this@MainActivity).apply {
                 text = "播放"
                 textSize = 13.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
+                setTextColor(Color.parseColor("#FFFDF8"))
             }
             toggleWrap = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                background = OpticalTheme.heroActuatorDrawable(this@MainActivity, false)
-                elevation = dpf(3f)
-                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.24f).apply { marginEnd = dp(9) }
+                setPadding(0, 0, 0, dp(2))
+                background = OpticalTheme.heroKeycapDrawable(this@MainActivity, false)
+                layoutParams = LinearLayout.LayoutParams(0, dp(45), 1.24f).apply { marginEnd = dp(9) }
                 addView(toggleIcon)
                 addView(toggleText)
-                OpticalTheme.attachTactilePress(this, 0.955f)
+                OpticalTheme.attachKeycapPress(this)
                 setOnClickListener { SyncEngine.sendCommand(targetId, "toggle", 0.0) }
             }
 
-            val nextWrap = buildSecondaryTransportButton(VectorGlyph.NEXT, "下一章", iconFirst = false) {
+            val nextWrap = buildOatKeycapButton(VectorGlyph.NEXT, "下一章", iconFirst = false) {
                 SyncEngine.sendCommand(targetId, "next", 0.0)
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(45), 1f)
             }
 
             btnRow.addView(prevWrap)
@@ -716,7 +705,7 @@ class MainActivity : Activity() {
             root.addView(btnRow)
         }
 
-        private fun buildSecondaryTransportButton(
+        private fun buildOatKeycapButton(
             glyph: VectorGlyph,
             label: String,
             iconFirst: Boolean,
@@ -725,12 +714,13 @@ class MainActivity : Activity() {
             return LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                background = OpticalTheme.tactileSecondaryDrawable(this@MainActivity, 14f)
-                OpticalTheme.attachTactilePress(this, 0.96f)
+                setPadding(0, 0, 0, dp(2))
+                background = OpticalTheme.oatKeycapDrawable(this@MainActivity, 14f)
+                OpticalTheme.attachKeycapPress(this)
                 setOnClickListener { onClick() }
 
                 val icon = VectorIconView(this@MainActivity, glyph).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply {
                         if (iconFirst) marginEnd = dp(6) else marginStart = dp(6)
                     }
                 }
@@ -750,32 +740,32 @@ class MainActivity : Activity() {
             }
         }
 
-        fun needsContinuousFrames(): Boolean = lastPlayer.isPlaying || scrubber.isDragging
+        fun needsContinuousFrames(): Boolean = lastPlayer.isPlaying || scrubber.isDragging || turntable.needsArmAnimation()
 
         fun stepForegroundFrame(timeSec: Double, dt: Double): Boolean {
             if (!needsContinuousFrames()) return false
+            turntable.stepFrame(dt)
             scrubber.stepFrame(timeSec, dt)
-            waveView.stepFrame(timeSec, dt)
             return true
         }
 
         fun update(item: CardData, nowMs: Long, snapAnimations: Boolean) {
             lastPlayer = item.player
             val plat = FormatUtil.platformDisplayName(item.platform).uppercase()
-            metaLeftText.text = "${item.name}  ·  $plat  ·  ${item.subTag}"
+            metaLeftText.text = "${item.name} · $plat · ${item.subTag}"
             liveDot.background = OpticalTheme.roundedBg(
                 this@MainActivity,
-                if (item.player.isPlaying) OpticalTheme.COBALT else if (item.subTag == "本机") "#9AA4B2" else "#64A8FF",
+                if (item.player.isPlaying) OpticalTheme.TERRACOTTA else if (item.subTag == "本机") "#A39B8F" else OpticalTheme.SAGE,
                 3f
             )
 
             appLabelText.text = item.player.appName
-            appLabelText.setTextColor(Color.parseColor(if (item.player.isPlaying) "#1464E2" else OpticalTheme.INK_MUTED))
+            appLabelText.setTextColor(Color.parseColor(if (item.player.isPlaying) OpticalTheme.TERRACOTTA else OpticalTheme.INK_MUTED))
 
             if (!item.player.hasMedia && item.player.title.isBlank() && item.player.appName.isBlank()) {
-                titleText.text = "等待媒体播放"
+                titleText.text = "等待唱片落针"
                 titleText.setTextColor(Color.parseColor(OpticalTheme.INK_MUTED))
-                artistText.text = "播放音乐或有声书后自动同步"
+                artistText.text = "在任意设备上播放音乐或有声书即可同步"
             } else {
                 titleText.text = item.player.title.ifBlank { if (item.player.isPlaying) "正在播放" else "已暂停" }
                 titleText.setTextColor(Color.parseColor(OpticalTheme.INK_PRIMARY))
@@ -784,15 +774,14 @@ class MainActivity : Activity() {
                 }
             }
 
-            waveView.setPlaying(item.player.isPlaying, snapAnimations)
+            turntable.setPlaying(item.player.isPlaying, snapAnimations)
 
-            toggleIcon.setGlyph(if (item.player.isPlaying) VectorGlyph.PAUSE else VectorGlyph.PLAY, Color.WHITE)
+            toggleIcon.setGlyph(if (item.player.isPlaying) VectorGlyph.PAUSE else VectorGlyph.PLAY, Color.parseColor("#FFFDF8"))
             toggleText.text = if (item.player.isPlaying) "暂停" else "播放"
-            toggleWrap.background = OpticalTheme.heroActuatorDrawable(this@MainActivity, item.player.isPlaying)
-            toggleWrap.elevation = dpf(if (item.player.isPlaying) 5f else 2.5f)
+            toggleWrap.background = OpticalTheme.heroKeycapDrawable(this@MainActivity, item.player.isPlaying)
 
             root.background = OpticalTheme.deckSurfaceDrawable(this@MainActivity, item.player.isPlaying)
-            root.elevation = dpf(if (item.player.isPlaying) 5.5f else 2.5f)
+            root.elevation = dpf(if (item.player.isPlaying) 5f else 2.5f)
 
             tickTimeline(nowMs, snapAnimations)
         }
@@ -803,7 +792,7 @@ class MainActivity : Activity() {
             val pos = min(maxDur, lastPlayer.livePosition(nowMs))
             scrubber.setTargetState(pos, maxDur, lastPlayer.isPlaying, snapImmediately)
             posText.text = FormatUtil.formatSeconds(pos)
-            posText.setTextColor(Color.parseColor(if (lastPlayer.isPlaying) OpticalTheme.COBALT else OpticalTheme.INK_SECONDARY))
+            posText.setTextColor(Color.parseColor(if (lastPlayer.isPlaying) OpticalTheme.TERRACOTTA else OpticalTheme.INK_SECONDARY))
             durText.text = if (lastPlayer.duration > 0) FormatUtil.formatSeconds(lastPlayer.duration) else "--:--"
         }
     }

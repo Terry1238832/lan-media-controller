@@ -17,12 +17,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/**
- * Precision Machined Vernier Caliper Scrubber for Android:
- * - 45 rhythmic precision ticks (every 5th tall, smooth cosine edge fade-out, subtle lens magnification)
- * - Recessed machined track channel + cobalt optical fill
- * - 60fps exponentially damped liquid-glass bead thumb driven strictly in foreground
- */
+/** Warm Analog Terracotta Vernier Tape Scrubber for Android. */
 class VernierDeckScrubber(
     ctx: Context,
     private val onPreview: (Double) -> Unit,
@@ -40,17 +35,16 @@ class VernierDeckScrubber(
     var isDragging = false
         private set
 
-    private val wellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E6E9F0") }
+    private val wellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E8E0D3") }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = OpticalTheme.dpf(ctx, 1.4f)
+        strokeWidth = OpticalTheme.dpf(ctx, 1.5f)
     }
-    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(230, 255, 255, 255) }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(OpticalTheme.COBALT) }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(OpticalTheme.TERRACOTTA) }
     private val rect = RectF()
 
     fun setTargetState(value: Double, maximum: Double, playing: Boolean, snapImmediately: Boolean) {
@@ -70,8 +64,7 @@ class VernierDeckScrubber(
     fun stepFrame(timeSec: Double, dt: Double) {
         val targetRatio = (targetVal / maxVal).coerceIn(0.0, 1.0)
         val speed = if (isDragging) 28.0 else 12.0
-        val alpha = 1.0 - exp(-speed * dt)
-        visualRatio += (targetRatio - visualRatio) * alpha
+        visualRatio += (targetRatio - visualRatio) * (1.0 - exp(-speed * dt))
 
         val targetScale = if (isDragging) 1.18 else 1.0
         visualThumbScale += (targetScale - visualThumbScale) * (1.0 - exp(-18.0 * dt))
@@ -134,23 +127,21 @@ class VernierDeckScrubber(
         val trackY = OpticalTheme.dpf(context, 23f)
         val trackH = OpticalTheme.dpf(context, 3.5f)
 
-        // Recessed channel
         rect.set(pad, trackY - trackH * 0.5f, pad + usable, trackY + trackH * 0.5f)
         canvas.drawRoundRect(rect, trackH * 0.5f, trackH * 0.5f, wellPaint)
 
-        // Cobalt active fill
         val fillW = max(0f, ratio * usable)
         if (fillW > 1f) {
             fillPaint.shader = LinearGradient(
                 pad, trackY, pad + fillW, trackY,
-                Color.parseColor("#53AEFF"), Color.parseColor(OpticalTheme.COBALT_DEEP),
+                Color.parseColor(OpticalTheme.TERRACOTTA_LIGHT),
+                Color.parseColor(OpticalTheme.TERRACOTTA_DEEP),
                 Shader.TileMode.CLAMP
             )
             rect.set(pad, trackY - trackH * 0.5f, pad + fillW, trackY + trackH * 0.5f)
             canvas.drawRoundRect(rect, trackH * 0.5f, trackH * 0.5f, fillPaint)
         }
 
-        // 45 precision rhythmic ticks (every 5th tall + cosine fade-out + optical lens magnification)
         for (i in 0 until tickCount) {
             val frac = i.toFloat() / (tickCount - 1)
             val tx = pad + frac * usable
@@ -165,49 +156,36 @@ class VernierDeckScrubber(
             val nearLens = max(0f, 1f - distToLens / 0.075f)
 
             val tw = OpticalTheme.dpf(context, if (major) 1.5f else 1f)
-            val th = OpticalTheme.dpf(context, (if (major) 12.5f else 6f) + nearLens * 2.5f)
-            val ty = OpticalTheme.dpf(context, (if (major) 3f else 8f) - nearLens * 1.2f)
+            val th = OpticalTheme.dpf(context, (if (major) 12.5f else 6f) + nearLens * 2.4f)
+            val ty = OpticalTheme.dpf(context, (if (major) 3f else 8f) - nearLens * 1.1f)
 
             tickPaint.color = when {
-                passed && major -> Color.parseColor(OpticalTheme.COBALT)
-                passed -> Color.parseColor("#82C0FF")
-                major -> Color.parseColor("#B3BCCB")
-                else -> Color.parseColor("#D7DCE5")
+                passed && major -> Color.parseColor(OpticalTheme.TERRACOTTA)
+                passed -> Color.parseColor("#E69D82")
+                major -> Color.parseColor("#C0B6A7")
+                else -> Color.parseColor("#DDD5C7")
             }
             tickPaint.alpha = (min(1.0, edgeAlpha + nearLens * 0.25) * 255.0).toInt()
             rect.set(tx - tw * 0.5f, ty, tx + tw * 0.5f, ty + th)
             canvas.drawRoundRect(rect, tw * 0.5f, tw * 0.5f, tickPaint)
         }
 
-        // Refractive liquid-glass lens thumb + two-layer shadow
         val thumbR = OpticalTheme.dpf(context, (9.5 * visualThumbScale).toFloat())
-        val causticAlpha = if (isDragging) 90 else if (isPlaying) (54 + (breathPhase * 30).toInt()) else 28
-        glowPaint.color = Color.argb(causticAlpha, 22, 119, 255)
-        canvas.drawCircle(thumbX, trackY + OpticalTheme.dpf(context, 2f), thumbR + OpticalTheme.dpf(context, 3.8f), glowPaint)
-        glowPaint.color = Color.argb(18, 15, 23, 42)
+        val causticAlpha = if (isDragging) 85 else if (isPlaying) (48 + (breathPhase * 26).toInt()) else 22
+        glowPaint.color = Color.argb(causticAlpha, 217, 101, 59)
+        canvas.drawCircle(thumbX, trackY + OpticalTheme.dpf(context, 2f), thumbR + OpticalTheme.dpf(context, 3.6f), glowPaint)
+        glowPaint.color = Color.argb(18, 28, 25, 23)
         canvas.drawCircle(thumbX, trackY + OpticalTheme.dpf(context, 1f), thumbR + OpticalTheme.dpf(context, 1.2f), glowPaint)
 
         thumbFillPaint.shader = LinearGradient(
             thumbX - thumbR, trackY - thumbR, thumbX + thumbR, trackY + thumbR,
-            Color.WHITE, Color.parseColor("#DCEEFF"),
+            Color.parseColor("#FFFDF9"), Color.parseColor("#F5ECE0"),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(thumbX, trackY, thumbR, thumbFillPaint)
 
-        thumbRimPaint.color = Color.parseColor(if (isPlaying || isDragging) OpticalTheme.COBALT else "#8CC4FF")
-        canvas.drawCircle(thumbX, trackY, thumbR - OpticalTheme.dpf(context, 0.7f), thumbRimPaint)
-
-        // Top-left optical specular crescent
-        val specW = OpticalTheme.dpf(context, 3.4f)
-        val specH = OpticalTheme.dpf(context, 1.9f)
-        rect.set(
-            thumbX - thumbR * 0.45f - specW * 0.5f,
-            trackY - thumbR * 0.48f - specH * 0.5f,
-            thumbX - thumbR * 0.45f + specW * 0.5f,
-            trackY - thumbR * 0.48f + specH * 0.5f
-        )
-        canvas.drawOval(rect, specPaint)
-
+        thumbRimPaint.color = Color.parseColor(if (isPlaying || isDragging) OpticalTheme.TERRACOTTA else "#D9A089")
+        canvas.drawCircle(thumbX, trackY, thumbR - OpticalTheme.dpf(context, 0.75f), thumbRimPaint)
         canvas.drawCircle(thumbX, trackY, OpticalTheme.dpf(context, 2.75f), dotPaint)
     }
 }

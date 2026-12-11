@@ -1,90 +1,233 @@
 import Foundation
 import SwiftUI
 
-// MARK: - Architectural Porcelain + Single Optical Cobalt Tokens (iOS)
+// MARK: - Warm Listening Room Tokens (iOS)
 enum IOSOpticalTheme {
-    static let stageBg = Color(red: 0.953, green: 0.957, blue: 0.965)        // #F3F4F6
-    static let deckTop = Color.white                                         // #FFFFFF
-    static let deckBottom = Color(red: 0.980, green: 0.984, blue: 0.992)     // #FAFBFD
-    static let recessedWell = Color(red: 0.937, green: 0.945, blue: 0.961)   // #EFF1F5
-    static let hairline = Color(red: 0.882, green: 0.898, blue: 0.925)       // #E1E5EC
-    static let activeHairline = Color(red: 0.518, green: 0.729, blue: 1.0)   // #84BAFF
+    static let stageBg = Color(red: 0.957, green: 0.937, blue: 0.902)        // #F4EFE6
+    static let deckTop = Color(red: 1.0, green: 0.992, blue: 0.973)          // #FFFDF8
+    static let deckBottom = Color(red: 0.980, green: 0.965, blue: 0.933)     // #FAF6EE
+    static let recessedWell = Color(red: 0.925, green: 0.898, blue: 0.847)   // #ECE5D8
+    static let hairline = Color(red: 0.886, green: 0.855, blue: 0.796)       // #E2DACB
+    static let activeHairline = Color(red: 0.851, green: 0.576, blue: 0.459) // #D99375
 
-    static let inkPrimary = Color(red: 0.063, green: 0.075, blue: 0.094)     // #101318
-    static let inkSecondary = Color(red: 0.353, green: 0.388, blue: 0.447)   // #5A6372
-    static let inkMuted = Color(red: 0.557, green: 0.592, blue: 0.651)       // #8E97A6
+    static let inkPrimary = Color(red: 0.110, green: 0.098, blue: 0.090)     // #1C1917
+    static let inkSecondary = Color(red: 0.388, green: 0.361, blue: 0.322)   // #635C52
+    static let inkMuted = Color(red: 0.588, green: 0.557, blue: 0.510)       // #968E82
 
-    static let cobalt = Color(red: 0.086, green: 0.467, blue: 1.0)           // #1677FF
-    static let cobaltLight = Color(red: 0.259, green: 0.647, blue: 1.0)      // #42A5FF
-    static let cobaltDeep = Color(red: 0.047, green: 0.337, blue: 0.851)     // #0C56D9
+    static let terracotta = Color(red: 0.851, green: 0.396, blue: 0.231)     // #D9653B
+    static let terracottaLight = Color(red: 0.906, green: 0.506, blue: 0.353)// #E7815A
+    static let terracottaDeep = Color(red: 0.737, green: 0.302, blue: 0.149) // #BC4D26
+    static let sage = Color(red: 0.294, green: 0.514, blue: 0.380)           // #4B8361
 
     static var deckGradient: LinearGradient {
         LinearGradient(colors: [deckTop, deckBottom], startPoint: .top, endPoint: .bottom)
     }
 
-    static var secondaryButtonGradient: LinearGradient {
+    static var oatKeycapGradient: LinearGradient {
         LinearGradient(
-            colors: [Color(red: 0.980, green: 0.984, blue: 0.992), Color(red: 0.937, green: 0.949, blue: 0.969)],
+            colors: [Color(red: 0.980, green: 0.965, blue: 0.933), Color(red: 0.937, green: 0.910, blue: 0.855)],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
-    static var obsidianGradient: LinearGradient {
+    static var espressoGradient: LinearGradient {
         LinearGradient(
-            colors: [Color(red: 0.114, green: 0.129, blue: 0.165), Color(red: 0.051, green: 0.063, blue: 0.086)],
+            colors: [Color(red: 0.165, green: 0.149, blue: 0.137), Color(red: 0.094, green: 0.082, blue: 0.075)],
             startPoint: .top,
             endPoint: .bottom
         )
     }
 
-    static var cobaltGradient: LinearGradient {
-        LinearGradient(colors: [cobaltLight, cobalt, cobaltDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static var terracottaGradient: LinearGradient {
+        LinearGradient(colors: [terracottaLight, terracotta, terracottaDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }
 
-struct IOSTactilePressStyle: ButtonStyle {
-    let pressedScale: CGFloat
+struct IOSKeycapPressStyle: ButtonStyle {
+    let cornerRadius: CGFloat
+    let lipColor: Color
+    let pressedDrop: CGFloat
 
-    init(pressedScale: CGFloat = 0.96) {
-        self.pressedScale = pressedScale
+    init(cornerRadius: CGFloat = 14, lipColor: Color = Color(red: 0.839, green: 0.800, blue: 0.729), pressedDrop: CGFloat = 1.6) {
+        self.cornerRadius = cornerRadius
+        self.lipColor = lipColor
+        self.pressedDrop = pressedDrop
     }
 
     func makeBody(configuration: Configuration) -> some View {
+        let drop = configuration.isPressed ? pressedDrop : 0
+        let lipHeight: CGFloat = configuration.isPressed ? 0.8 : 2.6
+
         configuration.label
-            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
-            .opacity(configuration.isPressed ? 0.92 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(lipColor)
+                    .offset(y: lipHeight)
+            )
+            .offset(y: drop)
+            .animation(.spring(response: 0.18, dampingFraction: 0.75), value: configuration.isPressed)
     }
 }
 
-struct IOSAcousticWaveBars: View {
+/// Mathematically centered 2-fold 180-degree symmetric dual-arc refresh glyph
+struct IOSSymmetricRefreshGlyph: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let s = min(size.width, size.height)
+            let scale = s / 16.0
+            let ox = (size.width - s) * 0.5
+            let oy = (size.height - s) * 0.5
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * scale, y: oy + y * scale)
+            }
+
+            let center = pt(8, 8)
+            let r = 4.8 * scale
+
+            var path = Path()
+            path.addArc(center: center, radius: r, startAngle: .degrees(205), endAngle: .degrees(340), clockwise: false)
+            path.move(to: pt(12.9, 3.7))
+            path.addLine(to: pt(12.55, 6.35))
+            path.addLine(to: pt(9.9, 6.1))
+            path.move(to: pt(12.35, 10.03))
+            path.addArc(center: center, radius: r, startAngle: .degrees(25), endAngle: .degrees(160), clockwise: false)
+            path.move(to: pt(3.1, 12.3))
+            path.addLine(to: pt(3.45, 9.65))
+            path.addLine(to: pt(6.1, 9.9))
+
+            ctx.stroke(
+                path,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: 1.55 * scale, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: 16, height: 16)
+    }
+}
+
+struct IOSVinylTurntableView: View {
     let isPlaying: Bool
     let time: Double
     let animationsActive: Bool
 
-    private let phases: [Double] = [0.0, 1.45, 2.85, 4.15]
-    private let freqs: [Double] = [4.3, 5.7, 3.9, 5.1]
-
     var body: some View {
-        HStack(spacing: 3.2) {
-            ForEach(0..<4, id: \.self) { i in
-                let h = barHeight(index: i)
-                RoundedRectangle(cornerRadius: 1.4, style: .continuous)
-                    .fill(isPlaying ? IOSOpticalTheme.cobalt : Color(red: 0.796, green: 0.824, blue: 0.867))
-                    .frame(width: 2.6, height: h)
-            }
-        }
-        .frame(width: 22, height: 18, alignment: .center)
-        .animation(.spring(response: 0.34, dampingFraction: 0.78), value: isPlaying)
-    }
+        let platterDeg: Double = (isPlaying && animationsActive)
+            ? (time * 95.0).truncatingRemainder(dividingBy: 360.0)
+            : 0.0
 
-    private func barHeight(index: Int) -> CGFloat {
-        guard isPlaying else { return 3.5 }
-        guard animationsActive else { return index % 2 == 0 ? 11.5 : 7.5 }
-        let wave = 0.5 + 0.5 * sin(time * freqs[index] + phases[index])
-        let harmonic = 0.5 + 0.5 * sin(time * (freqs[index] * 0.53) + phases[index] * 1.7)
-        return CGFloat(4.0 + (wave * 0.65 + harmonic * 0.35) * 12.5)
+        ZStack(alignment: .topLeading) {
+            Circle()
+                .fill(Color(red: 0.922, green: 0.894, blue: 0.843))
+                .overlay(Circle().stroke(Color(red: 0.867, green: 0.831, blue: 0.769), lineWidth: 1))
+                .frame(width: 66, height: 66)
+                .offset(x: 0, y: 1)
+
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.180, green: 0.165, blue: 0.149), Color(red: 0.102, green: 0.090, blue: 0.082)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(Circle().stroke(Color(red: 0.247, green: 0.227, blue: 0.208), lineWidth: 0.9))
+                    .shadow(color: Color.black.opacity(0.22), radius: 5, y: 2)
+
+                ForEach([52.0, 46.0, 40.0, 34.0], id: \.self) { d in
+                    Circle()
+                        .stroke(Color(red: 0.235, green: 0.216, blue: 0.196).opacity(0.55), lineWidth: 0.65)
+                        .frame(width: d, height: d)
+                }
+
+                Canvas { ctx, size in
+                    let c = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                    let r = size.width * 0.47
+                    var p = Path()
+                    p.move(to: c)
+                    p.addArc(center: c, radius: r, startAngle: .degrees(-135), endAngle: .degrees(-98), clockwise: false)
+                    p.closeSubpath()
+                    p.move(to: c)
+                    p.addArc(center: c, radius: r, startAngle: .degrees(45), endAngle: .degrees(82), clockwise: false)
+                    p.closeSubpath()
+                    ctx.fill(p, with: .color(Color(red: 1.0, green: 0.965, blue: 0.910).opacity(0.10)))
+                }
+
+                Circle()
+                    .fill(
+                        Group {
+                            if isPlaying {
+                                IOSOpticalTheme.terracottaGradient
+                            } else {
+                                Color(red: 0.776, green: 0.741, blue: 0.690)
+                            }
+                        }
+                    )
+                    .frame(width: 24, height: 24)
+
+                Circle()
+                    .stroke(Color(red: 0.980, green: 0.961, blue: 0.922).opacity(0.55), lineWidth: 0.9)
+                    .frame(width: 17, height: 17)
+
+                Circle()
+                    .fill(Color(red: 0.980, green: 0.961, blue: 0.922).opacity(0.92))
+                    .frame(width: 2.6, height: 2.6)
+                    .offset(y: -7.5)
+
+                Circle()
+                    .fill(Color(red: 0.980, green: 0.965, blue: 0.933))
+                    .frame(width: 7.5, height: 7.5)
+                Circle()
+                    .fill(Color(red: 0.169, green: 0.153, blue: 0.141))
+                    .frame(width: 3.2, height: 3.2)
+            }
+            .frame(width: 60, height: 60)
+            .rotationEffect(.degrees(platterDeg))
+            .offset(x: 3, y: 4)
+
+            ZStack(alignment: .topLeading) {
+                Path { p in
+                    p.move(to: CGPoint(x: 62, y: 11))
+                    p.addLine(to: CGPoint(x: 60, y: 36))
+                    p.addLine(to: CGPoint(x: 51, y: 46))
+                }
+                .stroke(Color(red: 0.847, green: 0.812, blue: 0.753), style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+                .shadow(color: Color.black.opacity(0.24), radius: 2.5, y: 1.5)
+
+                Path { p in
+                    p.move(to: CGPoint(x: 62, y: 11))
+                    p.addLine(to: CGPoint(x: 60, y: 36))
+                    p.addLine(to: CGPoint(x: 51, y: 46))
+                }
+                .stroke(Color(red: 1.0, green: 0.984, blue: 0.949), style: StrokeStyle(lineWidth: 0.9, lineCap: .round, lineJoin: .round))
+
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(Color(red: 0.969, green: 0.949, blue: 0.910))
+                    .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(Color(red: 0.773, green: 0.733, blue: 0.682), lineWidth: 0.9))
+                    .frame(width: 7.5, height: 11.5)
+                    .rotationEffect(.degrees(40))
+                    .offset(x: 46.5, y: 41.5)
+            }
+            .frame(width: 74, height: 68)
+            .rotationEffect(.degrees(isPlaying ? 6 : -24), anchor: UnitPoint(x: 62.0 / 74.0, y: 11.0 / 68.0))
+            .animation(.spring(response: 0.48, dampingFraction: 0.76), value: isPlaying)
+
+            ZStack {
+                Circle()
+                    .fill(Color(red: 0.961, green: 0.937, blue: 0.890))
+                    .overlay(Circle().stroke(Color(red: 0.831, green: 0.796, blue: 0.725), lineWidth: 1.1))
+                    .shadow(color: Color.black.opacity(0.14), radius: 2.5, y: 1)
+                Circle()
+                    .fill(isPlaying ? IOSOpticalTheme.terracotta : Color(red: 0.710, green: 0.675, blue: 0.627))
+                    .frame(width: 5, height: 5)
+            }
+            .frame(width: 14, height: 14)
+            .offset(x: 55, y: 4)
+        }
+        .frame(width: 74, height: 68)
     }
 }
 
@@ -119,7 +262,7 @@ struct IOSVernierDeckScrubber: View {
                     let trackRect = CGRect(x: pad, y: trackY - 1.75, width: usable, height: 3.5)
                     ctx.fill(
                         Path(roundedRect: trackRect, cornerRadius: 1.75),
-                        with: .color(Color(red: 0.902, green: 0.914, blue: 0.941))
+                        with: .color(Color(red: 0.910, green: 0.878, blue: 0.827))
                     )
 
                     let fillW = max(0, ratio * usable)
@@ -128,7 +271,7 @@ struct IOSVernierDeckScrubber: View {
                         ctx.fill(
                             Path(roundedRect: fillRect, cornerRadius: 1.75),
                             with: .linearGradient(
-                                Gradient(colors: [Color(red: 0.325, green: 0.682, blue: 1.0), IOSOpticalTheme.cobalt, IOSOpticalTheme.cobaltDeep]),
+                                Gradient(colors: [IOSOpticalTheme.terracottaLight, IOSOpticalTheme.terracotta, IOSOpticalTheme.terracottaDeep]),
                                 startPoint: CGPoint(x: pad, y: trackY),
                                 endPoint: CGPoint(x: pad + fillW, y: trackY)
                             )
@@ -149,16 +292,15 @@ struct IOSVernierDeckScrubber: View {
                         let nearLens = max(0, 1.0 - distToLens / 0.075)
 
                         let tickW: CGFloat = major ? 1.5 : 1.0
-                        let baseH: CGFloat = major ? 12.5 : 6.0
-                        let h = baseH + nearLens * 2.5
-                        let y = (major ? 3.0 : 8.0) - nearLens * 1.2
+                        let h: CGFloat = (major ? 12.5 : 6.0) + nearLens * 2.4
+                        let y: CGFloat = (major ? 3.0 : 8.0) - nearLens * 1.1
                         let rect = CGRect(x: tx - tickW * 0.5, y: y, width: tickW, height: h)
 
                         let col: Color
                         if passed {
-                            col = major ? IOSOpticalTheme.cobalt : Color(red: 0.510, green: 0.753, blue: 1.0)
+                            col = major ? IOSOpticalTheme.terracotta : Color(red: 0.902, green: 0.616, blue: 0.510)
                         } else {
-                            col = major ? Color(red: 0.702, green: 0.737, blue: 0.796) : Color(red: 0.843, green: 0.863, blue: 0.898)
+                            col = major ? Color(red: 0.753, green: 0.714, blue: 0.655) : Color(red: 0.867, green: 0.835, blue: 0.780)
                         }
                         ctx.fill(
                             Path(roundedRect: rect, cornerRadius: tickW * 0.5),
@@ -172,29 +314,24 @@ struct IOSVernierDeckScrubber: View {
                     Circle()
                         .fill(
                             LinearGradient(
-                                colors: [Color.white, Color(red: 0.961, green: 0.980, blue: 1.0), Color(red: 0.863, green: 0.933, blue: 1.0)],
+                                colors: [Color(red: 1.0, green: 0.992, blue: 0.976), Color(red: 0.961, green: 0.925, blue: 0.878)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .overlay(
                             Circle()
-                                .stroke(isPlaying || isDragging ? IOSOpticalTheme.cobalt : Color(red: 0.549, green: 0.769, blue: 1.0), lineWidth: 1.4)
+                                .stroke(isPlaying || isDragging ? IOSOpticalTheme.terracotta : Color(red: 0.851, green: 0.627, blue: 0.537), lineWidth: 1.5)
                         )
                         .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
                         .shadow(
-                            color: IOSOpticalTheme.cobalt.opacity(isDragging ? 0.42 : (isPlaying ? 0.26 + breath * 0.14 : 0.14)),
-                            radius: isDragging ? 10 : CGFloat(6 + breath * 3),
+                            color: IOSOpticalTheme.terracotta.opacity(isDragging ? 0.36 : (isPlaying ? 0.20 + breath * 0.12 : 0.10)),
+                            radius: isDragging ? 9 : CGFloat(5 + breath * 3),
                             y: 2
                         )
 
-                    Ellipse()
-                        .fill(Color.white.opacity(0.9))
-                        .frame(width: 7, height: 3.8)
-                        .offset(x: -2.2, y: -4.2)
-
                     Circle()
-                        .fill(IOSOpticalTheme.cobalt)
+                        .fill(IOSOpticalTheme.terracotta)
                         .frame(width: 5.5, height: 5.5)
                 }
                 .frame(width: 20, height: 20)
@@ -254,60 +391,57 @@ struct IOSAudioDeckCard: View {
             : 0.0
 
         let titleDisplay: String = {
-            if !player.hasMedia && player.title.isEmpty && player.appName.isEmpty { return "等待媒体播放" }
+            if !player.hasMedia && player.title.isEmpty && player.appName.isEmpty { return "等待唱片落针" }
             return !player.title.isEmpty ? player.title : (player.isPlaying ? "正在播放" : "已暂停")
         }()
 
         let artistDisplay: String = {
-            if !player.hasMedia && player.title.isEmpty && player.appName.isEmpty { return "播放音乐或有声书后自动同步" }
+            if !player.hasMedia && player.title.isEmpty && player.appName.isEmpty { return "在任意设备上播放音乐或有声书即可同步" }
             if !player.artist.isEmpty { return player.artist }
             if !player.appName.isEmpty { return player.appName }
             return player.isPlaying ? "正在播放" : "已暂停"
         }()
 
         return VStack(alignment: .leading, spacing: 0) {
-            // Row 1: Quiet Swiss Hardware Meta Line
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(player.isPlaying ? IOSOpticalTheme.cobalt : (subTag == "本机" ? Color(red: 0.604, green: 0.643, blue: 0.698) : Color(red: 0.392, green: 0.659, blue: 1.0)))
-                    .frame(width: 6, height: 6)
+            HStack(alignment: .center, spacing: 14) {
+                IOSVinylTurntableView(isPlaying: player.isPlaying, time: time, animationsActive: animationsActive)
 
-                Text("\(deviceName)  ·  \(platform.displayName.uppercased())  ·  \(subTag)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(IOSOpticalTheme.inkSecondary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(player.isPlaying ? IOSOpticalTheme.terracotta : (subTag == "本机" ? Color(red: 0.639, green: 0.608, blue: 0.561) : IOSOpticalTheme.sage))
+                            .frame(width: 6, height: 6)
 
-                Spacer(minLength: 8)
+                        Text("\(deviceName) · \(platform.displayName.uppercased()) · \(subTag)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(IOSOpticalTheme.inkSecondary)
+                            .lineLimit(1)
 
-                if !player.appName.isEmpty {
-                    Text(player.appName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(player.isPlaying ? Color(red: 0.078, green: 0.392, blue: 0.886) : IOSOpticalTheme.inkMuted)
+                        Spacer(minLength: 6)
+
+                        if !player.appName.isEmpty {
+                            Text(player.appName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(player.isPlaying ? IOSOpticalTheme.terracotta : IOSOpticalTheme.inkMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.bottom, 7)
+
+                    Text(titleDisplay)
+                        .font(.system(size: 19, weight: .semibold, design: .serif))
+                        .foregroundColor((player.hasMedia || !player.title.isEmpty) ? IOSOpticalTheme.inkPrimary : IOSOpticalTheme.inkMuted)
                         .lineLimit(1)
+
+                    Text(artistDisplay)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(IOSOpticalTheme.inkMuted)
+                        .lineLimit(1)
+                        .padding(.top, 3)
                 }
             }
             .padding(.bottom, 14)
 
-            // Row 2: Hero Track Stage + Organic Acoustic Wave
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(titleDisplay)
-                        .font(.system(size: 18.5, weight: .semibold))
-                        .foregroundColor((player.hasMedia || !player.title.isEmpty) ? IOSOpticalTheme.inkPrimary : IOSOpticalTheme.inkMuted)
-                        .lineLimit(1)
-                    Text(artistDisplay)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundColor(IOSOpticalTheme.inkMuted)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                IOSAcousticWaveBars(isPlaying: player.isPlaying, time: time, animationsActive: animationsActive)
-            }
-            .padding(.bottom, 16)
-
-            // Control 1: Precision Vernier Caliper Scrubber
             IOSVernierDeckScrubber(
                 value: min(maxDur, player.livePosition(nowMs: nowMs)),
                 maxValue: maxDur,
@@ -315,23 +449,23 @@ struct IOSAudioDeckCard: View {
                 animationsActive: animationsActive,
                 time: time,
                 isDragging: $isDragging,
-                dragValue: $dragValue,
-                onCommit: { val in onCommand("seek", val) }
-            )
-            .padding(.bottom, 4)
+                dragValue: $dragValue
+            ) { val in
+                onCommand("seek", val)
+            }
+            .padding(.bottom, 3)
 
             HStack {
                 Text(iosFormatSeconds(displayedPos))
-                    .foregroundColor(player.isPlaying || isDragging ? IOSOpticalTheme.cobalt : IOSOpticalTheme.inkSecondary)
+                    .foregroundColor(player.isPlaying || isDragging ? IOSOpticalTheme.terracotta : IOSOpticalTheme.inkSecondary)
                 Spacer()
                 Text(player.duration > 0 ? iosFormatSeconds(player.duration) : "--:--")
                     .foregroundColor(IOSOpticalTheme.inkMuted)
             }
             .font(.system(size: 11.5, weight: .semibold, design: .monospaced).monospacedDigit())
             .padding(.horizontal, 2)
-            .padding(.bottom, 16)
+            .padding(.bottom, 15)
 
-            // Controls 2, 3, 4: Sculpted Tactile Transport Dock (ZERO emojis!)
             HStack(spacing: 10) {
                 Button(action: { onCommand("prev", 0) }) {
                     HStack(spacing: 6) {
@@ -342,20 +476,12 @@ struct IOSAudioDeckCard: View {
                     }
                     .foregroundColor(IOSOpticalTheme.inkPrimary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(IOSOpticalTheme.secondaryButtonGradient)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(IOSOpticalTheme.hairline, lineWidth: 1)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .stroke(Color.white.opacity(0.85), lineWidth: 0.8)
-                            .padding(0.8)
-                    )
+                    .frame(height: 43)
+                    .background(IOSOpticalTheme.oatKeycapGradient)
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(IOSTactilePressStyle())
+                .buttonStyle(IOSKeycapPressStyle())
 
                 Button(action: { onCommand("toggle", 0) }) {
                     HStack(spacing: 7) {
@@ -364,32 +490,35 @@ struct IOSAudioDeckCard: View {
                         Text(player.isPlaying ? "暂停" : "播放")
                             .font(.system(size: 14, weight: .semibold))
                     }
-                    .foregroundColor(.white)
+                    .foregroundColor(Color(red: 1.0, green: 0.992, blue: 0.973))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 43)
                     .background(
                         Group {
                             if player.isPlaying {
-                                IOSOpticalTheme.cobaltGradient
+                                IOSOpticalTheme.terracottaGradient
                             } else {
-                                IOSOpticalTheme.obsidianGradient
+                                IOSOpticalTheme.espressoGradient
                             }
                         }
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(Color.white.opacity(player.isPlaying ? 0.28 : 0.14), lineWidth: 0.9)
+                            .stroke(Color.white.opacity(player.isPlaying ? 0.22 : 0.12), lineWidth: 0.9)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .shadow(
                         color: player.isPlaying
-                            ? IOSOpticalTheme.cobalt.opacity(0.24 + breath * 0.12)
+                            ? IOSOpticalTheme.terracotta.opacity(0.24 + breath * 0.10)
                             : Color.black.opacity(0.14),
-                        radius: player.isPlaying ? CGFloat(10 + breath * 4) : 8,
+                        radius: player.isPlaying ? CGFloat(9 + breath * 4) : 7,
                         y: 3
                     )
                 }
-                .buttonStyle(IOSTactilePressStyle(pressedScale: 0.955))
+                .buttonStyle(IOSKeycapPressStyle(
+                    cornerRadius: 14,
+                    lipColor: player.isPlaying ? Color(red: 0.651, green: 0.251, blue: 0.114) : Color(red: 0.055, green: 0.047, blue: 0.043)
+                ))
                 .layoutPriority(1)
 
                 Button(action: { onCommand("next", 0) }) {
@@ -401,21 +530,14 @@ struct IOSAudioDeckCard: View {
                     }
                     .foregroundColor(IOSOpticalTheme.inkPrimary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(IOSOpticalTheme.secondaryButtonGradient)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(IOSOpticalTheme.hairline, lineWidth: 1)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .stroke(Color.white.opacity(0.85), lineWidth: 0.8)
-                            .padding(0.8)
-                    )
+                    .frame(height: 43)
+                    .background(IOSOpticalTheme.oatKeycapGradient)
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(IOSTactilePressStyle())
+                .buttonStyle(IOSKeycapPressStyle())
             }
+            .padding(.bottom, 2)
         }
         .padding(.horizontal, 19)
         .padding(.vertical, 18)
@@ -430,11 +552,11 @@ struct IOSAudioDeckCard: View {
                 .stroke(player.isPlaying ? IOSOpticalTheme.activeHairline : IOSOpticalTheme.hairline, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color.black.opacity(0.05), radius: 8, y: 2)
+        .shadow(color: Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.055), radius: 8, y: 2)
         .shadow(
             color: player.isPlaying
-                ? IOSOpticalTheme.cobalt.opacity(0.085 + breath * 0.045)
-                : Color.black.opacity(0.04),
+                ? IOSOpticalTheme.terracotta.opacity(0.085 + breath * 0.04)
+                : Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.045),
             radius: player.isPlaying ? 22 : 16,
             y: 6
         )

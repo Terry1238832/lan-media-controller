@@ -83,7 +83,6 @@ public partial class MainWindow : Window
 
             case RenderTier.VisibleInactive:
                 ResumeVisualsIfNeeded();
-                // Drop timer frequency & snap visuals statically (0 GPU frame callbacks!)
                 _uiTimer.Interval = TimeSpan.FromMilliseconds(1000);
                 if (!_uiTimer.IsEnabled) _uiTimer.Start();
                 ScanIconRotate.Angle = 0;
@@ -99,10 +98,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// Completely stops UI timers and unmounts all visual player decks when minimized or hidden in tray,
-    /// cutting background GPU/UI memory & CPU load to zero while SyncEngine stays alive for LAN commands.
-    /// </summary>
     private void SuspendBackgroundVisuals()
     {
         if (_isVisualSuspended) return;
@@ -120,14 +115,13 @@ public partial class MainWindow : Window
         RefreshUI();
     }
 
-    /// <summary>Runs at 60fps ONLY when window is visible and focused in ForegroundActive tier.</summary>
     private void OnForegroundFrame(double timeSec, double dt)
     {
         if (_isVisualSuspended) return;
 
         if (_engine.IsScanning)
         {
-            _scanAngle = (_scanAngle + dt * 320.0) % 360.0;
+            _scanAngle = (_scanAngle + dt * 300.0) % 360.0;
             ScanIconRotate.Angle = _scanAngle;
         }
         else if (Math.Abs(_scanAngle) > 0.5)
@@ -149,12 +143,12 @@ public partial class MainWindow : Window
             System.Drawing.Icon? appIcon = !string.IsNullOrEmpty(exePath) ? System.Drawing.Icon.ExtractAssociatedIcon(exePath) : null;
             _trayIcon = new System.Windows.Forms.NotifyIcon
             {
-                Text = "局域网媒体控制",
+                Text = "黑胶聆听室 · 局域网媒体控制",
                 Icon = appIcon ?? System.Drawing.SystemIcons.Application,
                 Visible = true
             };
             var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.Items.Add("打开控制台", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+            menu.Items.Add("打开聆听室", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
             menu.Items.Add("扫描附近设备", null, (_, _) => _ = _engine.ScanNearbyDevicesAsync());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("退出程序", null, (_, _) => Dispatcher.Invoke(ExitCompletely));
@@ -203,8 +197,8 @@ public partial class MainWindow : Window
     {
         bool open = PreferencesDrawer.Visibility != Visibility.Visible;
         PreferencesDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SettingsToggleBtn.BorderBrush = OpticalTheme.Brush(open ? OpticalTheme.CobaltHex : OpticalTheme.HairlineHex);
-        SettingsIconPath.Stroke = OpticalTheme.Brush(open ? OpticalTheme.CobaltHex : OpticalTheme.InkPrimaryHex);
+        SettingsToggleBtn.BorderBrush = OpticalTheme.Brush(open ? OpticalTheme.TerracottaHex : "#DCD3C3");
+        SettingsIconPath.Stroke = OpticalTheme.Brush(open ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
     }
 
     private void SaveNameBtn_Click(object sender, RoutedEventArgs e)
@@ -244,8 +238,8 @@ public partial class MainWindow : Window
             ? $"{_engine.DisplayedLanName}  ·  {1 + peers.Count} 台在线"
             : $"{_engine.DisplayedLanName}  ·  仅本机";
 
-        ScanBtn.BorderBrush = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.CobaltHex : OpticalTheme.HairlineHex);
-        ScanIconPath.Stroke = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.CobaltHex : OpticalTheme.InkPrimaryHex);
+        ScanBtn.BorderBrush = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : "#DCD3C3");
+        ScanIconPath.Stroke = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
 
         var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player)>
         {
@@ -267,8 +261,8 @@ public partial class MainWindow : Window
 
         var now = ProtocolJson.NowMillis();
         bool snap = _motionHost.CurrentTier != RenderTier.ForegroundActive;
-        var secondaryStyle = (Style)FindResource("TactileSecondaryButtonStyle");
-        var heroStyle = (Style)FindResource("HeroActuatorButtonStyle");
+        var oatStyle = (Style)FindResource("OatKeycapButtonStyle");
+        var heroStyle = (Style)FindResource("HeroKeycapButtonStyle");
 
         foreach (var item in desired)
         {
@@ -276,7 +270,7 @@ public partial class MainWindow : Window
             {
                 var targetId = item.id;
                 card = new PlayerDeckCard(
-                    secondaryStyle,
+                    oatStyle,
                     heroStyle,
                     (action, pos) => _engine.SendCommand(targetId, action, pos));
                 _cards[targetId] = card;

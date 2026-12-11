@@ -29,7 +29,6 @@ struct ContentView: View {
     var body: some View {
         Group {
             if scenePhase == .background {
-                // Backgrounded on iOS: completely unmount visual console & 60fps Canvas views (0 GPU load)
                 IOSOpticalTheme.stageBg.ignoresSafeArea()
             } else {
                 activeConsoleView
@@ -65,40 +64,55 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Slim Architectural Console Header
     private var consoleHeader: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 12) {
+            // Mini Turntable Emblem matching the App Icon
             ZStack {
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 34, height: 34)
-                    .overlay(Circle().stroke(IOSOpticalTheme.hairline, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.055), radius: 5, y: 2)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color(red: 0.980, green: 0.961, blue: 0.922))
+                    .frame(width: 36, height: 36)
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
+                    .shadow(color: Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.07), radius: 6, y: 2)
 
                 Circle()
-                    .stroke(Color(red: 0.882, green: 0.902, blue: 0.941), lineWidth: 0.9)
-                    .frame(width: 23, height: 23)
+                    .fill(Color(red: 0.133, green: 0.122, blue: 0.114))
+                    .frame(width: 22, height: 22)
+                    .offset(x: -2, y: 1)
 
                 Circle()
-                    .fill(IOSOpticalTheme.cobaltGradient)
-                    .frame(width: 14, height: 14)
+                    .fill(IOSOpticalTheme.terracotta)
+                    .frame(width: 10, height: 10)
+                    .offset(x: -2, y: 1)
 
-                Image(systemName: "play.fill")
-                    .font(.system(size: 6, weight: .bold))
-                    .foregroundColor(.white)
-                    .offset(x: 0.6)
+                Circle()
+                    .fill(Color(red: 0.980, green: 0.961, blue: 0.922))
+                    .frame(width: 3, height: 3)
+                    .offset(x: -2, y: 1)
+
+                Path { p in
+                    p.move(to: CGPoint(x: 28, y: 8))
+                    p.addLine(to: CGPoint(x: 27, y: 19))
+                    p.addLine(to: CGPoint(x: 23.5, y: 23.5))
+                }
+                .stroke(Color(red: 0.780, green: 0.741, blue: 0.690), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                .frame(width: 36, height: 36)
+
+                Circle()
+                    .fill(IOSOpticalTheme.terracotta)
+                    .frame(width: 5, height: 5)
+                    .offset(x: 10, y: -10)
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(engine.deviceName)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 16.5, weight: .semibold, design: .serif))
                     .foregroundColor(IOSOpticalTheme.inkPrimary)
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(IOSOpticalTheme.cobalt)
-                        .frame(width: 5.5, height: 5.5)
+                        .fill(IOSOpticalTheme.sage)
+                        .frame(width: 6, height: 6)
                     Text(engine.nearbyPeers.isEmpty
                          ? "\(engine.displayedLanName)  ·  仅本机"
                          : "\(engine.displayedLanName)  ·  \(1 + engine.nearbyPeers.count) 台在线")
@@ -113,20 +127,17 @@ struct ContentView: View {
             Button(action: { engine.scanNearbyDevices() }) {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(animationsActive && engine.isScanning))) { tl in
                     let angle = (animationsActive && engine.isScanning)
-                        ? (tl.date.timeIntervalSinceReferenceDate * 320.0).truncatingRemainder(dividingBy: 360.0)
+                        ? (tl.date.timeIntervalSinceReferenceDate * 300.0).truncatingRemainder(dividingBy: 360.0)
                         : 0.0
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(engine.isScanning ? IOSOpticalTheme.cobalt : IOSOpticalTheme.inkPrimary)
+                    IOSSymmetricRefreshGlyph(color: engine.isScanning ? IOSOpticalTheme.terracotta : IOSOpticalTheme.inkPrimary)
                         .rotationEffect(.degrees(angle))
                         .frame(width: 38, height: 38)
-                        .background(Color.white)
-                        .overlay(Circle().stroke(engine.isScanning ? IOSOpticalTheme.cobalt : IOSOpticalTheme.hairline, lineWidth: 1))
+                        .background(IOSOpticalTheme.deckTop)
+                        .overlay(Circle().stroke(engine.isScanning ? IOSOpticalTheme.terracotta : IOSOpticalTheme.hairline, lineWidth: 1))
                         .clipShape(Circle())
-                        .shadow(color: Color.black.opacity(0.045), radius: 6, y: 2)
                 }
             }
-            .buttonStyle(IOSTactilePressStyle(pressedScale: 0.92))
+            .buttonStyle(IOSKeycapPressStyle(cornerRadius: 19, lipColor: Color(red: 0.847, green: 0.808, blue: 0.741)))
 
             Button(action: {
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
@@ -135,19 +146,17 @@ struct ContentView: View {
             }) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(showPreferences ? IOSOpticalTheme.cobalt : IOSOpticalTheme.inkPrimary)
+                    .foregroundColor(showPreferences ? IOSOpticalTheme.terracotta : IOSOpticalTheme.inkPrimary)
                     .frame(width: 38, height: 38)
-                    .background(Color.white)
-                    .overlay(Circle().stroke(showPreferences ? IOSOpticalTheme.cobalt : IOSOpticalTheme.hairline, lineWidth: 1))
+                    .background(IOSOpticalTheme.deckTop)
+                    .overlay(Circle().stroke(showPreferences ? IOSOpticalTheme.terracotta : IOSOpticalTheme.hairline, lineWidth: 1))
                     .clipShape(Circle())
-                    .shadow(color: Color.black.opacity(0.045), radius: 6, y: 2)
             }
-            .buttonStyle(IOSTactilePressStyle(pressedScale: 0.92))
+            .buttonStyle(IOSKeycapPressStyle(cornerRadius: 19, lipColor: Color(red: 0.847, green: 0.808, blue: 0.741)))
         }
         .padding(.horizontal, 2)
     }
 
-    // MARK: - Collapsible Preferences Drawer
     private var preferencesDrawer: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -155,9 +164,9 @@ struct ContentView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(IOSOpticalTheme.inkSecondary)
                 Spacer()
-                Text("后台音频保活已开启 · 后台零动画渲染")
+                Text("后台音频保活 · 后台零动画渲染")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(IOSOpticalTheme.cobalt)
+                    .foregroundColor(IOSOpticalTheme.sage)
             }
 
             HStack(spacing: 8) {
@@ -176,14 +185,14 @@ struct ContentView: View {
                         .foregroundColor(IOSOpticalTheme.inkPrimary)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .background(IOSOpticalTheme.secondaryButtonGradient)
+                        .background(IOSOpticalTheme.oatKeycapGradient)
                         .overlay(RoundedRectangle(cornerRadius: 11).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
-                        .cornerRadius(11)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
                 }
-                .buttonStyle(IOSTactilePressStyle())
+                .buttonStyle(IOSKeycapPressStyle(cornerRadius: 11))
             }
 
-            Rectangle().fill(Color(red: 0.933, green: 0.941, blue: 0.961)).frame(height: 1)
+            Rectangle().fill(Color(red: 0.918, green: 0.890, blue: 0.839)).frame(height: 1)
 
             Text("手动直连同局域网 IP")
                 .font(.system(size: 11.5, weight: .semibold))
@@ -216,22 +225,21 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .background(IOSOpticalTheme.cobalt)
-                        .cornerRadius(11)
+                        .background(IOSOpticalTheme.terracotta)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
                 }
-                .buttonStyle(IOSTactilePressStyle())
+                .buttonStyle(IOSKeycapPressStyle(cornerRadius: 11, lipColor: Color(red: 0.651, green: 0.251, blue: 0.114)))
             }
         }
         .padding(18)
-        .background(Color.white)
+        .background(IOSOpticalTheme.deckTop)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(IOSOpticalTheme.hairline, lineWidth: 1))
         .cornerRadius(18)
-        .shadow(color: Color.black.opacity(0.05), radius: 14, y: 4)
+        .shadow(color: Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.06), radius: 14, y: 4)
     }
 
-    // MARK: - Sculpted Audio Decks
     private var decksList: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 15) {
             IOSAudioDeckCard(
                 deviceName: engine.deviceName,
                 platform: .ios,

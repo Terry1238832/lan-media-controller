@@ -3,11 +3,9 @@ package com.local.lanmediacontroller.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -16,24 +14,25 @@ import android.view.View
 import kotlin.math.max
 
 /**
- * Architectural Porcelain + Single Optical Cobalt design tokens and crisp custom Canvas vector icons.
- * Zero emojis, zero purple/rainbow AI gradients.
+ * Warm Listening Room Tokens (Anthropic/Oura Ivory Paper + Terracotta + Sage + Tactile 3D Keycaps).
+ * Zero emojis, zero generic SaaS blue.
  */
 object OpticalTheme {
-    const val STAGE_BG = "#F3F4F6"
-    const val DECK_TOP = "#FFFFFF"
-    const val DECK_BOTTOM = "#FAFBFD"
-    const val RECESSED_WELL = "#EFF1F5"
-    const val HAIRLINE = "#E1E5EC"
-    const val ACTIVE_HAIRLINE = "#84BAFF"
+    const val STAGE_BG = "#F4EFE6"
+    const val DECK_TOP = "#FFFDF8"
+    const val DECK_BOTTOM = "#FAF6EE"
+    const val RECESSED_WELL = "#ECE5D8"
+    const val HAIRLINE = "#E2DACB"
+    const val ACTIVE_HAIRLINE = "#D99375"
 
-    const val INK_PRIMARY = "#101318"
-    const val INK_SECONDARY = "#5A6372"
-    const val INK_MUTED = "#8E97A6"
+    const val INK_PRIMARY = "#1C1917"
+    const val INK_SECONDARY = "#635C52"
+    const val INK_MUTED = "#968E82"
 
-    const val COBALT = "#1677FF"
-    const val COBALT_LIGHT = "#42A5FF"
-    const val COBALT_DEEP = "#0C56D9"
+    const val TERRACOTTA = "#D9653B"
+    const val TERRACOTTA_LIGHT = "#E7815A"
+    const val TERRACOTTA_DEEP = "#BC4D26"
+    const val SAGE = "#4B8361"
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
     fun dpf(ctx: Context, v: Float): Float = v * ctx.resources.displayMetrics.density
@@ -54,7 +53,6 @@ object OpticalTheme {
         }
     }
 
-    /** Machined porcelain deck with outer hairline border + subtle 1dp inner top bevel highlight. */
     fun deckSurfaceDrawable(ctx: Context, isPlaying: Boolean): Drawable {
         val radius = dpf(ctx, 22f)
         val outer = GradientDrawable(
@@ -70,7 +68,7 @@ object OpticalTheme {
         val innerBevel = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
             cornerRadius = dpf(ctx, 21f)
-            setStroke(max(1, dpf(ctx, 1f).toInt()), Color.argb(225, 255, 255, 255))
+            setStroke(max(1, dpf(ctx, 1f).toInt()), Color.argb(230, 255, 255, 255))
         }
         val layer = LayerDrawable(arrayOf(outer, innerBevel))
         val inset = max(1, dpf(ctx, 1f).toInt())
@@ -78,52 +76,78 @@ object OpticalTheme {
         return layer
     }
 
-    fun tactileSecondaryDrawable(ctx: Context, radiusDp: Float = 14f): Drawable {
-        val base = GradientDrawable(
+    /** Tactile 3D physical oat-linen keycap with warm bottom lip. */
+    fun oatKeycapDrawable(ctx: Context, radiusDp: Float = 14f): Drawable {
+        val lip = GradientDrawable().apply {
+            setColor(Color.parseColor("#D4C9B6"))
+            cornerRadius = dpf(ctx, radiusDp)
+        }
+        val face = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#FAFBFD"), Color.parseColor("#EFF2F7"))
+            intArrayOf(Color.parseColor("#FAF6EE"), Color.parseColor("#EFE8DA"))
         ).apply {
             cornerRadius = dpf(ctx, radiusDp)
-            setStroke(max(1, dpf(ctx, 1f).toInt()), Color.parseColor("#E0E4EC"))
+            setStroke(max(1, dpf(ctx, 1f).toInt()), Color.parseColor("#DDD4C3"))
         }
-        val highlight = GradientDrawable().apply {
-            setColor(Color.TRANSPARENT)
-            cornerRadius = dpf(ctx, radiusDp - 1f)
-            setStroke(max(1, dpf(ctx, 0.8f).toInt()), Color.argb(215, 255, 255, 255))
-        }
-        val layer = LayerDrawable(arrayOf(base, highlight))
-        val inset = max(1, dpf(ctx, 1f).toInt())
-        layer.setLayerInset(1, inset, inset, inset, inset)
+        val layer = LayerDrawable(arrayOf(lip, face))
+        val lipPx = max(2, dpf(ctx, 2.5f).toInt())
+        layer.setLayerInset(0, 0, lipPx, 0, 0)
+        layer.setLayerInset(1, 0, 0, 0, lipPx)
         return layer
     }
 
-    fun heroActuatorDrawable(ctx: Context, isPlaying: Boolean, radiusDp: Float = 14f): Drawable {
-        val colors = if (isPlaying) {
-            intArrayOf(Color.parseColor(COBALT_LIGHT), Color.parseColor(COBALT), Color.parseColor(COBALT_DEEP))
-        } else {
-            intArrayOf(Color.parseColor("#1D212A"), Color.parseColor("#0D1016"))
+    /** Tactile 3D physical circular keycap for header scan & sliders icons. */
+    fun circularKeycapDrawable(ctx: Context, active: Boolean): Drawable {
+        val r = dpf(ctx, 19f)
+        val lip = GradientDrawable().apply {
+            setColor(Color.parseColor(if (active) "#B6522E" else "#D5CBB9"))
+            cornerRadius = r
         }
-        return GradientDrawable(
-            if (isPlaying) GradientDrawable.Orientation.TL_BR else GradientDrawable.Orientation.TOP_BOTTOM,
-            colors
-        ).apply {
-            cornerRadius = dpf(ctx, radiusDp)
-            setStroke(
-                max(1, dpf(ctx, 0.8f).toInt()),
-                Color.argb(if (isPlaying) 70 else 36, 255, 255, 255)
-            )
+        val face = GradientDrawable().apply {
+            setColor(Color.parseColor(DECK_TOP))
+            cornerRadius = r
+            setStroke(max(1, dpf(ctx, 1f).toInt()), Color.parseColor(if (active) TERRACOTTA else "#DCD3C3"))
         }
+        val layer = LayerDrawable(arrayOf(lip, face))
+        val lipPx = max(2, dpf(ctx, 2f).toInt())
+        layer.setLayerInset(0, 0, lipPx, 0, 0)
+        layer.setLayerInset(1, 0, 0, 0, lipPx)
+        return layer
     }
 
-    /** Physical press depression feedback for any tactile button container. */
-    fun attachTactilePress(view: View, pressedScale: Float = 0.96f) {
+    /** Hero 3D keycap actuator (Espresso when paused, Terracotta Coral when playing). */
+    fun heroKeycapDrawable(ctx: Context, isPlaying: Boolean, radiusDp: Float = 14f): Drawable {
+        val lip = GradientDrawable().apply {
+            setColor(Color.parseColor(if (isPlaying) "#A6401D" else "#0E0C0B"))
+            cornerRadius = dpf(ctx, radiusDp)
+        }
+        val face = GradientDrawable(
+            if (isPlaying) GradientDrawable.Orientation.TL_BR else GradientDrawable.Orientation.TOP_BOTTOM,
+            if (isPlaying) {
+                intArrayOf(Color.parseColor(TERRACOTTA_LIGHT), Color.parseColor(TERRACOTTA), Color.parseColor(TERRACOTTA_DEEP))
+            } else {
+                intArrayOf(Color.parseColor("#2A2623"), Color.parseColor("#181513"))
+            }
+        ).apply {
+            cornerRadius = dpf(ctx, radiusDp)
+            setStroke(max(1, dpf(ctx, 0.8f).toInt()), Color.argb(if (isPlaying) 60 else 32, 255, 255, 255))
+        }
+        val layer = LayerDrawable(arrayOf(lip, face))
+        val lipPx = max(2, dpf(ctx, 2.5f).toInt())
+        layer.setLayerInset(0, 0, lipPx, 0, 0)
+        layer.setLayerInset(1, 0, 0, 0, lipPx)
+        return layer
+    }
+
+    fun attachKeycapPress(view: View) {
+        val dropPx = dpf(view.context, 1.8f)
         view.setOnTouchListener { v, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(pressedScale).scaleY(pressedScale).alpha(0.92f).setDuration(90).start()
+                    v.animate().translationY(dropPx).alpha(0.95f).setDuration(80).start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start()
+                    v.animate().translationY(0f).alpha(1f).setDuration(130).start()
                 }
             }
             false
@@ -135,7 +159,7 @@ enum class VectorGlyph {
     PLAY, PAUSE, PREV, NEXT, SCAN, SLIDERS
 }
 
-/** Razor-sharp custom Canvas geometric vector icons (ZERO emojis). */
+/** Mathematically dead-center 16x16 vector icons (exact center = 8,8; zero wobble on rotation). */
 class VectorIconView(
     ctx: Context,
     private var glyph: VectorGlyph,
@@ -169,117 +193,124 @@ class VectorIconView(
 
         val ox = (w - s) * 0.5f
         val oy = (h - s) * 0.5f
+        val u = s / 16f
+        fun px(x: Float) = ox + x * u
+        fun py(y: Float) = oy + y * u
+
         fillPaint.color = tintColor
         strokePaint.color = tintColor
-        strokePaint.strokeWidth = max(1.5f, s * 0.115f)
+        strokePaint.strokeWidth = max(1.5f, 1.55f * u)
 
         when (glyph) {
             VectorGlyph.PLAY -> {
                 path.reset()
-                path.moveTo(ox + s * 0.24f, oy + s * 0.14f)
-                path.lineTo(ox + s * 0.86f, oy + s * 0.50f)
-                path.lineTo(ox + s * 0.24f, oy + s * 0.86f)
+                path.moveTo(px(5.0f), py(2.8f))
+                path.lineTo(px(13.4f), py(8.0f))
+                path.lineTo(px(5.0f), py(13.2f))
                 path.close()
                 canvas.drawPath(path, fillPaint)
             }
             VectorGlyph.PAUSE -> {
-                val r = s * 0.08f
-                rect.set(ox + s * 0.22f, oy + s * 0.16f, ox + s * 0.42f, oy + s * 0.84f)
+                val r = 1.0f * u
+                rect.set(px(4.2f), py(2.8f), px(6.9f), py(13.2f))
                 canvas.drawRoundRect(rect, r, r, fillPaint)
-                rect.set(ox + s * 0.58f, oy + s * 0.16f, ox + s * 0.78f, oy + s * 0.84f)
+                rect.set(px(9.1f), py(2.8f), px(11.8f), py(13.2f))
                 canvas.drawRoundRect(rect, r, r, fillPaint)
             }
             VectorGlyph.PREV -> {
-                val r = s * 0.06f
-                rect.set(ox + s * 0.14f, oy + s * 0.18f, ox + s * 0.26f, oy + s * 0.82f)
+                val r = 0.8f * u
+                rect.set(px(3.0f), py(3.2f), px(4.8f), py(12.8f))
                 canvas.drawRoundRect(rect, r, r, fillPaint)
                 path.reset()
-                path.moveTo(ox + s * 0.84f, oy + s * 0.18f)
-                path.lineTo(ox + s * 0.34f, oy + s * 0.50f)
-                path.lineTo(ox + s * 0.84f, oy + s * 0.82f)
+                path.moveTo(px(13.0f), py(3.5f))
+                path.lineTo(px(6.0f), py(8.0f))
+                path.lineTo(px(13.0f), py(12.5f))
                 path.close()
                 canvas.drawPath(path, fillPaint)
             }
             VectorGlyph.NEXT -> {
-                val r = s * 0.06f
-                rect.set(ox + s * 0.74f, oy + s * 0.18f, ox + s * 0.86f, oy + s * 0.82f)
+                val r = 0.8f * u
+                rect.set(px(11.2f), py(3.2f), px(13.0f), py(12.8f))
                 canvas.drawRoundRect(rect, r, r, fillPaint)
                 path.reset()
-                path.moveTo(ox + s * 0.16f, oy + s * 0.18f)
-                path.lineTo(ox + s * 0.66f, oy + s * 0.50f)
-                path.lineTo(ox + s * 0.16f, oy + s * 0.82f)
+                path.moveTo(px(3.0f), py(3.5f))
+                path.lineTo(px(10.0f), py(8.0f))
+                path.lineTo(px(3.0f), py(12.5f))
                 path.close()
                 canvas.drawPath(path, fillPaint)
             }
             VectorGlyph.SCAN -> {
-                val pad = s * 0.16f
-                rect.set(ox + pad, oy + pad, ox + s - pad, oy + s - pad)
-                canvas.drawArc(rect, 35f, 290f, false, strokePaint)
-                // Arrowhead at top-right
+                // Exact 2-fold 180-degree symmetric dual arcs around dead-center (8, 8)
+                val r = 4.8f * u
+                val cx = px(8f)
+                val cy = py(8f)
+                rect.set(cx - r, cy - r, cx + r, cy + r)
+                canvas.drawArc(rect, 205f, 135f, false, strokePaint)
+                canvas.drawArc(rect, 25f, 135f, false, strokePaint)
+
+                // Top-right arrowhead
                 path.reset()
-                path.moveTo(ox + s * 0.76f, oy + s * 0.14f)
-                path.lineTo(ox + s * 0.76f, oy + s * 0.34f)
-                path.lineTo(ox + s * 0.56f, oy + s * 0.34f)
+                path.moveTo(px(12.9f), py(3.7f))
+                path.lineTo(px(12.55f), py(6.35f))
+                path.lineTo(px(9.9f), py(6.1f))
+                // Exact 180-deg reflected bottom-left arrowhead
+                path.moveTo(px(3.1f), py(12.3f))
+                path.lineTo(px(3.45f), py(9.65f))
+                path.lineTo(px(6.1f), py(9.9f))
                 canvas.drawPath(path, strokePaint)
             }
             VectorGlyph.SLIDERS -> {
-                val y1 = oy + s * 0.26f
-                val y2 = oy + s * 0.50f
-                val y3 = oy + s * 0.74f
-                canvas.drawLine(ox + s * 0.14f, y1, ox + s * 0.86f, y1, strokePaint)
-                canvas.drawLine(ox + s * 0.14f, y2, ox + s * 0.86f, y2, strokePaint)
-                canvas.drawLine(ox + s * 0.14f, y3, ox + s * 0.86f, y3, strokePaint)
-                val knob = s * 0.10f
-                canvas.drawLine(ox + s * 0.34f, y1 - knob, ox + s * 0.34f, y1 + knob, strokePaint)
-                canvas.drawLine(ox + s * 0.68f, y2 - knob, ox + s * 0.68f, y2 + knob, strokePaint)
-                canvas.drawLine(ox + s * 0.42f, y3 - knob, ox + s * 0.42f, y3 + knob, strokePaint)
+                canvas.drawLine(px(2.5f), py(4f), px(13.5f), py(4f), strokePaint)
+                canvas.drawLine(px(2.5f), py(8f), px(13.5f), py(8f), strokePaint)
+                canvas.drawLine(px(2.5f), py(12f), px(13.5f), py(12f), strokePaint)
+                canvas.drawLine(px(5.5f), py(2.3f), px(5.5f), py(5.7f), strokePaint)
+                canvas.drawLine(px(10.8f), py(6.3f), px(10.8f), py(9.7f), strokePaint)
+                canvas.drawLine(px(6.8f), py(10.3f), px(6.8f), py(13.7f), strokePaint)
             }
         }
     }
 }
 
-/** Mini sculpted porcelain dial brand mark matching the app icon. */
-class OpticalDialMarkView(ctx: Context) : View(ctx) {
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+/** Mini Turntable Brand Emblem in header matching the app icon. */
+class MiniTurntableEmblemView(ctx: Context) : View(ctx) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FAF5EB") }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor(OpticalTheme.HAIRLINE)
+        color = Color.parseColor("#DDD4C3")
         style = Paint.Style.STROKE
         strokeWidth = OpticalTheme.dpf(ctx, 1f)
     }
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E1E6F0")
+    private val vinylPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#221F1D") }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(OpticalTheme.TERRACOTTA) }
+    private val spindlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FAF5EB") }
+    private val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#C7BDB0")
         style = Paint.Style.STROKE
-        strokeWidth = OpticalTheme.dpf(ctx, 0.9f)
+        strokeWidth = OpticalTheme.dpf(ctx, 1.7f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
-    private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val playPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val triPath = Path()
+    private val rect = RectF()
+    private val armPath = Path()
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        val cx = w * 0.5f
-        val cy = h * 0.5f
-        val r = minOf(w, h) * 0.5f - OpticalTheme.dpf(context, 0.8f)
+        val rad = OpticalTheme.dpf(context, 11f)
+        rect.set(OpticalTheme.dpf(context, 0.6f), OpticalTheme.dpf(context, 0.6f), w - OpticalTheme.dpf(context, 0.6f), h - OpticalTheme.dpf(context, 0.6f))
+        canvas.drawRoundRect(rect, rad, rad, bgPaint)
+        canvas.drawRoundRect(rect, rad, rad, borderPaint)
 
-        canvas.drawCircle(cx, cy, r, bgPaint)
-        canvas.drawCircle(cx, cy, r, borderPaint)
-        canvas.drawCircle(cx, cy, r * 0.68f, ringPaint)
+        val vcx = w * 0.44f
+        val vcy = h * 0.52f
+        canvas.drawCircle(vcx, vcy, w * 0.31f, vinylPaint)
+        canvas.drawCircle(vcx, vcy, w * 0.14f, labelPaint)
+        canvas.drawCircle(vcx, vcy, w * 0.045f, spindlePaint)
 
-        val lensR = r * 0.41f
-        discPaint.shader = LinearGradient(
-            cx - lensR, cy - lensR, cx + lensR, cy + lensR,
-            Color.parseColor("#63B8FF"), Color.parseColor("#0A45D8"),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, lensR, discPaint)
-
-        val ps = lensR * 0.42f
-        triPath.reset()
-        triPath.moveTo(cx - ps * 0.5f, cy - ps * 0.95f)
-        triPath.lineTo(cx - ps * 0.5f, cy + ps * 0.95f)
-        triPath.lineTo(cx + ps * 1.0f, cy)
-        triPath.close()
-        canvas.drawPath(triPath, playPaint)
+        armPath.reset()
+        armPath.moveTo(w * 0.78f, h * 0.23f)
+        armPath.lineTo(w * 0.75f, h * 0.56f)
+        armPath.lineTo(w * 0.64f, h * 0.67f)
+        canvas.drawPath(armPath, armPaint)
+        canvas.drawCircle(w * 0.78f, h * 0.23f, w * 0.07f, labelPaint)
     }
 }

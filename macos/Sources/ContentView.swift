@@ -13,15 +13,13 @@ struct ContentView: View {
     var body: some View {
         Group {
             if lifecycle.tier == .suspendedHidden {
-                // Background / minimized / menu bar mode: completely unmount console hierarchy & animations
-                OpticalTheme.stageBg
-                    .ignoresSafeArea()
+                OpticalTheme.stageBg.ignoresSafeArea()
             } else {
                 activeConsoleView
             }
         }
         .preferredColorScheme(.light)
-        .frame(minWidth: 460, idealWidth: 520, minHeight: 540, idealHeight: 700)
+        .frame(minWidth: 460, idealWidth: 530, minHeight: 540, idealHeight: 700)
         .onAppear {
             nameInput = engine.deviceName
             lifecycle.evaluate(delayed: false)
@@ -52,45 +50,59 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Slim Architectural Console Header (NO bloated top form card!)
     private var consoleHeader: some View {
-        HStack(spacing: 11) {
-            // Mini Sculpted Porcelain Dial Mark
+        HStack(spacing: 12) {
+            // Mini Turntable Emblem matching the App Icon
             ZStack {
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 32, height: 32)
-                    .overlay(Circle().stroke(OpticalTheme.hairline, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.055), radius: 5, y: 2)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color(red: 0.980, green: 0.961, blue: 0.922))
+                    .frame(width: 36, height: 36)
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(OpticalTheme.hairline, lineWidth: 1))
+                    .shadow(color: Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.07), radius: 6, y: 2)
 
                 Circle()
-                    .stroke(Color(red: 0.882, green: 0.902, blue: 0.941), lineWidth: 0.9)
+                    .fill(Color(red: 0.133, green: 0.122, blue: 0.114))
                     .frame(width: 22, height: 22)
+                    .offset(x: -2, y: 1)
 
                 Circle()
-                    .fill(OpticalTheme.cobaltGradient)
-                    .frame(width: 13, height: 13)
+                    .fill(OpticalTheme.terracotta)
+                    .frame(width: 10, height: 10)
+                    .offset(x: -2, y: 1)
 
-                Image(systemName: "play.fill")
-                    .font(.system(size: 5.5, weight: .bold))
-                    .foregroundColor(.white)
-                    .offset(x: 0.6)
+                Circle()
+                    .fill(Color(red: 0.980, green: 0.961, blue: 0.922))
+                    .frame(width: 3, height: 3)
+                    .offset(x: -2, y: 1)
+
+                Path { p in
+                    p.move(to: CGPoint(x: 28, y: 8))
+                    p.addLine(to: CGPoint(x: 27, y: 19))
+                    p.addLine(to: CGPoint(x: 23.5, y: 23.5))
+                }
+                .stroke(Color(red: 0.780, green: 0.741, blue: 0.690), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                .frame(width: 36, height: 36)
+
+                Circle()
+                    .fill(OpticalTheme.terracotta)
+                    .frame(width: 5, height: 5)
+                    .offset(x: 10, y: -10)
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(engine.deviceName)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold, design: .serif))
                     .foregroundColor(OpticalTheme.inkPrimary)
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(OpticalTheme.cobalt)
-                        .frame(width: 5.5, height: 5.5)
+                        .fill(OpticalTheme.sage)
+                        .frame(width: 6, height: 6)
                     Text(engine.nearbyPeers.isEmpty
                          ? "\(engine.displayedLanName)  ·  仅本机"
                          : "\(engine.displayedLanName)  ·  \(1 + engine.nearbyPeers.count) 台在线")
-                        .font(.system(size: 11.5, weight: .regular))
+                        .font(.system(size: 11.5))
                         .foregroundColor(OpticalTheme.inkSecondary)
                         .lineLimit(1)
                 }
@@ -98,27 +110,24 @@ struct ContentView: View {
 
             Spacer(minLength: 8)
 
-            // Circular Radar Scan Actuator (rotates ONLY while scanning in ForegroundActive)
+            // Mathematically dead-center symmetric Refresh Keycap
             Button(action: { engine.scanNearbyDevices() }) {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(animationsActive && engine.isScanning))) { tl in
                     let angle = (animationsActive && engine.isScanning)
-                        ? (tl.date.timeIntervalSinceReferenceDate * 320.0).truncatingRemainder(dividingBy: 360.0)
+                        ? (tl.date.timeIntervalSinceReferenceDate * 300.0).truncatingRemainder(dividingBy: 360.0)
                         : 0.0
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(engine.isScanning ? OpticalTheme.cobalt : OpticalTheme.inkPrimary)
+                    SymmetricRefreshGlyph(color: engine.isScanning ? OpticalTheme.terracotta : OpticalTheme.inkPrimary)
                         .rotationEffect(.degrees(angle))
-                        .frame(width: 36, height: 36)
-                        .background(Color.white)
-                        .overlay(Circle().stroke(engine.isScanning ? OpticalTheme.cobalt : OpticalTheme.hairline, lineWidth: 1))
+                        .frame(width: 38, height: 38)
+                        .background(OpticalTheme.deckTop)
+                        .overlay(Circle().stroke(engine.isScanning ? OpticalTheme.terracotta : OpticalTheme.hairline, lineWidth: 1))
                         .clipShape(Circle())
-                        .shadow(color: Color.black.opacity(0.045), radius: 6, y: 2)
                 }
             }
-            .buttonStyle(TactilePressStyle(pressedScale: 0.92))
+            .buttonStyle(KeycapPressStyle(cornerRadius: 19, lipColor: Color(red: 0.847, green: 0.808, blue: 0.741)))
             .help("扫描附近局域网设备")
 
-            // Circular Preferences Drawer Toggle
+            // Centered Sliders Drawer Keycap
             Button(action: {
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                     showPreferences.toggle()
@@ -126,20 +135,18 @@ struct ContentView: View {
             }) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(showPreferences ? OpticalTheme.cobalt : OpticalTheme.inkPrimary)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white)
-                    .overlay(Circle().stroke(showPreferences ? OpticalTheme.cobalt : OpticalTheme.hairline, lineWidth: 1))
+                    .foregroundColor(showPreferences ? OpticalTheme.terracotta : OpticalTheme.inkPrimary)
+                    .frame(width: 38, height: 38)
+                    .background(OpticalTheme.deckTop)
+                    .overlay(Circle().stroke(showPreferences ? OpticalTheme.terracotta : OpticalTheme.hairline, lineWidth: 1))
                     .clipShape(Circle())
-                    .shadow(color: Color.black.opacity(0.045), radius: 6, y: 2)
             }
-            .buttonStyle(TactilePressStyle(pressedScale: 0.92))
+            .buttonStyle(KeycapPressStyle(cornerRadius: 19, lipColor: Color(red: 0.847, green: 0.808, blue: 0.741)))
             .help("设备名称、开机自启与手动 IP")
         }
         .padding(.horizontal, 2)
     }
 
-    // MARK: - Collapsible Preferences Drawer (Hidden by default)
     private var preferencesDrawer: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("本机名称")
@@ -164,17 +171,17 @@ struct ContentView: View {
                         .foregroundColor(OpticalTheme.inkPrimary)
                         .padding(.horizontal, 15)
                         .frame(height: 35)
-                        .background(OpticalTheme.secondaryButtonGradient)
+                        .background(OpticalTheme.oatKeycapGradient)
                         .overlay(RoundedRectangle(cornerRadius: 11).stroke(OpticalTheme.hairline, lineWidth: 1))
-                        .cornerRadius(11)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(KeycapPressStyle(cornerRadius: 11))
             }
 
-            Rectangle().fill(Color(red: 0.933, green: 0.941, blue: 0.961)).frame(height: 1)
+            Rectangle().fill(Color(red: 0.918, green: 0.890, blue: 0.839)).frame(height: 1)
 
             HStack {
-                Text("开机静默自启（驻留顶部菜单栏，零动画占用）")
+                Text("开机静默自启（隐入顶部菜单栏，零动画占用）")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(OpticalTheme.inkSecondary)
                 Spacer()
@@ -184,11 +191,11 @@ struct ContentView: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .tint(OpticalTheme.cobalt)
+                .tint(OpticalTheme.terracotta)
                 .controlSize(.small)
             }
 
-            Rectangle().fill(Color(red: 0.933, green: 0.941, blue: 0.961)).frame(height: 1)
+            Rectangle().fill(Color(red: 0.918, green: 0.890, blue: 0.839)).frame(height: 1)
 
             Text("手动直连同局域网 IP")
                 .font(.system(size: 11.5, weight: .semibold))
@@ -221,22 +228,21 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .frame(height: 35)
-                        .background(OpticalTheme.cobalt)
-                        .cornerRadius(11)
+                        .background(OpticalTheme.terracotta)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(KeycapPressStyle(cornerRadius: 11, lipColor: Color(red: 0.651, green: 0.251, blue: 0.114)))
             }
         }
         .padding(18)
-        .background(Color.white)
+        .background(OpticalTheme.deckTop)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(OpticalTheme.hairline, lineWidth: 1))
         .cornerRadius(18)
-        .shadow(color: Color.black.opacity(0.05), radius: 14, y: 4)
+        .shadow(color: Color(red: 0.165, green: 0.129, blue: 0.094).opacity(0.06), radius: 14, y: 4)
     }
 
-    // MARK: - Sculpted Audio Decks
     private var decksList: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 15) {
             AudioDeckCard(
                 deviceName: engine.deviceName,
                 platform: .macos,

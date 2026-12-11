@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-生成四端局域网媒体控制器高清应用图标（Dinggao 光学留白 + 液态玻璃钴蓝风格）：
+生成四端局域网媒体控制器全新创意图标（Warm Listening Room · 黑胶唱盘 + 陶土红唱片标 + 金属唱臂）：
 - assets/icon-1024.png, icon-512.png, icon-192.png, icon-64.png
 - Windows .ico (assets/app.ico: 16/32/48/256)
 - macOS .icns (assets/AppIcon.icns: ic07 128, ic08 256, ic09 512, ic10 1024)
@@ -54,94 +54,64 @@ def clamp(v, lo=0.0, hi=1.0):
     return v
 
 
-def smoothstep(edge0, edge1, x):
-    t = clamp((x - edge0) / (edge1 - edge0))
+def smoothstep(e0, e1, x):
+    t = clamp((x - e0) / (e1 - e0))
     return t * t * (3.0 - 2.0 * t)
 
 
 def mix3(a, b, t):
     inv = 1.0 - t
-    return (
-        a[0] * inv + b[0] * t,
-        a[1] * inv + b[1] * t,
-        a[2] * inv + b[2] * t,
-    )
+    return (a[0] * inv + b[0] * t, a[1] * inv + b[1] * t, a[2] * inv + b[2] * t)
 
 
-def blend_rgba_over(dst, fg_rgb, alpha):
+def over(dst, fg, alpha):
     if alpha <= 0.0:
         return dst
     if alpha >= 1.0:
-        return fg_rgb
+        return fg
     inv = 1.0 - alpha
-    return (
-        dst[0] * inv + fg_rgb[0] * alpha,
-        dst[1] * inv + fg_rgb[1] * alpha,
-        dst[2] * inv + fg_rgb[2] * alpha,
-    )
+    return (dst[0] * inv + fg[0] * alpha, dst[1] * inv + fg[1] * alpha, dst[2] * inv + fg[2] * alpha)
 
 
-def point_in_triangle_sdf(px, py, ax, ay, bx, by, cx, cy):
-    def edge_dist(x1, y1, x2, y2):
-        dx = x2 - x1
-        dy = y2 - y1
-        l2 = dx * dx + dy * dy
-        t = ((px - x1) * dx + (py - y1) * dy) / l2
-        if t < 0.0:
-            t = 0.0
-        elif t > 1.0:
-            t = 1.0
-        ex = x1 + t * dx - px
-        ey = y1 + t * dy - py
-        return math.hypot(ex, ey)
-
-    d = min(edge_dist(ax, ay, bx, by), edge_dist(bx, by, cx, cy), edge_dist(cx, cy, ax, ay))
-    c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
-    c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx)
-    c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx)
-    inside = (c1 >= 0.0 and c2 >= 0.0 and c3 >= 0.0) or (c1 <= 0.0 and c2 <= 0.0 and c3 <= 0.0)
-    return -d if inside else d
+def squircle_sdf(nx, ny, radius=0.885, p=4.6):
+    return (abs(nx) ** p + abs(ny) ** p) ** (1.0 / p) - radius
 
 
-def squircle_sdf(nx, ny, radius=0.89, p=4.6):
-    ax = abs(nx)
-    ay = abs(ny)
-    # Approximate Euclidean SDF for superellipse |x|^p + |y|^p = R^p
-    val = (ax ** p + ay ** p) ** (1.0 / p)
-    return val - radius
+def capsule_sdf(px, py, ax, ay, bx, by, r):
+    pax, pay = px - ax, py - ay
+    bax, bay = bx - ax, by - ay
+    h = clamp((pax * bax + pay * bay) / (bax * bax + bay * bay))
+    return math.hypot(pax - bax * h, pay - bay * h) - r
 
 
-def render_icon_rgba(size, squircle=True):
+def box_rot_sdf(px, py, cx, cy, angle, hx, hy, corner=0.02):
+    dx, dy = px - cx, py - cy
+    ca, sa = math.cos(-angle), math.sin(-angle)
+    rx = abs(dx * ca - dy * sa) - (hx - corner)
+    ry = abs(dx * sa + dy * ca) - (hy - corner)
+    return math.hypot(max(rx, 0.0), max(ry, 0.0)) + min(max(rx, ry), 0.0) - corner
+
+
+def render_turntable_icon(size, squircle=True):
     buf = bytearray(size * size * 4)
     aa = 2.0 / size
     inv_size = 2.0 / size
+    scale = 1.0 if squircle else 0.90
 
-    # Precompute 36 radial dial ticks (every 3rd tick longer & stronger: rhythmic hierarchy)
-    num_ticks = 36
-    tick_step = (2.0 * math.pi) / num_ticks
-    ticks_meta = []
-    for i in range(num_ticks):
-        ang = -math.pi / 2.0 + i * tick_step  # 0 at 12 o'clock
-        is_major = (i % 3 == 0)
-        # Highlight a crisp upper-right arc (ticks 1..9, i.e., 10°..90° clockwise from top)
-        # representing wireless LAN transmission pulse
-        arc_dist = abs(i - 4.5)
-        is_accent = (1 <= i <= 8)
-        accent_strength = clamp(1.0 - arc_dist / 4.2) if is_accent else 0.0
-        ticks_meta.append((math.cos(ang), math.sin(ang), is_major, accent_strength))
+    # Vinyl center shifted slightly left-down so the top-right articulated tonearm has generous balance
+    vcx, vcy = -0.075, 0.035
+    vinyl_r = 0.615
+    label_r = 0.255
 
-    # Play triangle geometry (optically balanced inside sphere)
-    tri_ax, tri_ay = -0.115, -0.155
-    tri_bx, tri_by = -0.115, 0.155
-    tri_cx, tri_cy = 0.175, 0.0
-    tri_round = 0.034
-
-    # Scale inner motif slightly larger for full-bleed iOS icon
-    motif_scale = 1.0 if squircle else 0.92
+    # Tonearm pivot (top-right corner) & elbow & stylus tip landing right on vinyl grooves
+    piv_x, piv_y = 0.565, -0.525
+    elb_x, elb_y = 0.525, 0.085
+    tip_x, tip_y = 0.315, 0.295
+    head_angle = math.atan2(tip_y - elb_y, tip_x - elb_x)
 
     for y in range(size):
         ny_raw = (y + 0.5) * inv_size - 1.0
-        row_offset = y * size * 4
+        row_off = y * size * 4
         for x in range(size):
             nx_raw = (x + 0.5) * inv_size - 1.0
 
@@ -149,151 +119,151 @@ def render_icon_rgba(size, squircle=True):
                 d_sq = squircle_sdf(nx_raw, ny_raw, 0.885, 4.6)
                 bg_alpha = clamp(0.5 - d_sq / (aa * 1.1))
                 if bg_alpha <= 0.0:
-                    # Subtle ambient drop shadow just outside bottom of squircle
                     d_sh = squircle_sdf(nx_raw, ny_raw - 0.025, 0.885, 4.6)
-                    if d_sh < 0.07:
-                        sh_a = (1.0 - smoothstep(0.0, 0.07, max(0.0, d_sh))) * 0.10
-                        idx = row_offset + x * 4
-                        buf[idx] = 15
-                        buf[idx + 1] = 28
-                        buf[idx + 2] = 56
+                    if d_sh < 0.065:
+                        sh_a = (1.0 - smoothstep(0.0, 0.065, max(0.0, d_sh))) * 0.12
+                        idx = row_off + x * 4
+                        buf[idx] = 28
+                        buf[idx + 1] = 23
+                        buf[idx + 2] = 19
                         buf[idx + 3] = int(sh_a * 255)
                     continue
             else:
                 d_sq = -1.0
                 bg_alpha = 1.0
 
-            # Normalized coordinates for the inner precision instrument
-            nx = nx_raw * motif_scale
-            ny = ny_raw * motif_scale
-            r = math.hypot(nx, ny)
+            nx = nx_raw * scale
+            ny = ny_raw * scale
 
-            # 1. Pure Porcelain / Cool Alabaster Stage (#FFFFFF -> #F1F6FC)
+            # 1. Warm Ivory Rag Paper Plinth (#FCF9F2 -> #EFE7D8)
             t_bg = clamp((ny_raw + 1.0) * 0.5)
-            col = mix3((255.0, 255.0, 255.0), (240.0, 245.0, 252.0), t_bg)
+            col = mix3((252.0, 249.0, 242.0), (239.0, 231.0, 216.0), t_bg)
 
-            # Ultra-subtle radial daylight lift in center
-            center_lift = clamp(1.0 - r / 1.1) ** 2
-            col = blend_rgba_over(col, (255.0, 255.0, 255.0), center_lift * 0.45)
+            # Subtle recessed machined platter well ring around vinyl
+            vdx, vdy = nx - vcx, ny - vcy
+            vr = math.hypot(vdx, vdy)
+            d_well = vr - (vinyl_r + 0.048)
+            well_a = clamp(0.5 - d_well / aa)
+            if well_a > 0.0:
+                col = over(col, (226.0, 217.0, 201.0), well_a * 0.55)
 
-            # 2. Precision Recessed Acoustic Dial Ring (r = 0.57 .. 0.74)
-            if 0.52 < r < 0.78:
-                # Thin hairline dial perimeter circles
-                d_ring_outer = abs(r - 0.735) - 0.0045
-                ring_a = clamp(0.5 - d_ring_outer / aa) * 0.45
-                if ring_a > 0.0:
-                    col = blend_rgba_over(col, (203.0, 213.0, 225.0), ring_a)
+            # Soft shadow beneath vinyl platter
+            vr_sh = math.hypot(nx - vcx, ny - (vcy + 0.045))
+            if vr_sh < vinyl_r + 0.14:
+                sh_a = (1.0 - smoothstep(vinyl_r - 0.06, vinyl_r + 0.14, vr_sh)) ** 1.7 * 0.24
+                col = over(col, (26.0, 21.0, 17.0), sh_a)
 
-                # Nearest radial tick mark
-                ang = math.atan2(ny, nx)
-                rel = (ang + math.pi / 2.0) % (2.0 * math.pi)
-                idx_tick = int(round(rel / tick_step)) % num_ticks
-                tc, ts, is_major, accent_str = ticks_meta[idx_tick]
-                # Project point onto tick ray (along_r, perp_d)
-                along = nx * tc + ny * ts
-                perp = abs(-nx * ts + ny * tc)
+            # 2. Matte Charcoal-Espresso Vinyl Record Platter
+            d_vinyl = vr - vinyl_r
+            vinyl_a = clamp(0.5 - d_vinyl / aa)
+            if vinyl_a > 0.0:
+                # Base dark espresso vinyl
+                v_col = mix3((43.0, 39.0, 36.0), (22.0, 20.0, 18.0), clamp((vdx + vdy + 0.8) / 1.6))
 
-                r_in = 0.605 if is_major else 0.642
-                r_out = 0.710 if is_major else 0.695
-                half_w = 0.0115 if is_major else 0.0075
+                # Engraved concentric micro-grooves (r between label_r + 0.04 and vinyl_r - 0.03)
+                if label_r + 0.04 < vr < vinyl_r - 0.025:
+                    groove = 0.5 + 0.5 * math.sin(vr * 165.0)
+                    v_col = over(v_col, (66.0, 61.0, 56.0), groove * 0.24)
+                    # Track break subtle darker rings
+                    if abs(vr - 0.415) < 0.010 or abs(vr - 0.525) < 0.008:
+                        v_col = over(v_col, (14.0, 12.0, 11.0), 0.55)
 
-                # Capsule distance to tick segment
-                clamped_along = clamp(along, r_in, r_out)
-                d_tick = math.hypot(along - clamped_along, perp) - half_w
-                tick_a = clamp(0.5 - d_tick / aa)
-                if tick_a > 0.0:
-                    if accent_str > 0.0:
-                        t_col = mix3((118.0, 178.0, 255.0), (20.0, 108.0, 250.0), accent_str)
-                        col = blend_rgba_over(col, t_col, tick_a * (0.72 + 0.28 * accent_str))
-                    else:
-                        t_col = (140.0, 155.0, 174.0) if is_major else (196.0, 206.0, 219.0)
-                        col = blend_rgba_over(col, t_col, tick_a * (0.90 if is_major else 0.80))
+                # Signature anisotropic diagonal vinyl light sheen (bow-tie reflection!)
+                ang = math.atan2(vdy, vdx)
+                sheen_ang = math.cos(2.0 * (ang + math.pi * 0.26))
+                sheen = smoothstep(0.35, 1.0, sheen_ang) * smoothstep(label_r + 0.02, label_r + 0.12, vr)
+                v_col = over(v_col, (255.0, 246.0, 232.0), sheen * 0.16)
 
-            # 3. Two-Layer Transmitted Glass Shadow (Neutral ambient + Cool Ice-Blue caustic)
-            # Layer A: soft neutral ambient shadow
-            r_amb = math.hypot(nx, ny - 0.075)
-            if r_amb < 0.62:
-                amb_a = (1.0 - smoothstep(0.30, 0.62, r_amb)) ** 1.8 * 0.11
-                col = blend_rgba_over(col, (15.0, 23.0, 42.0), amb_a)
+                # Crisp machined outer edge rim highlight on vinyl
+                rim = smoothstep(vinyl_r - 0.024, vinyl_r - 0.005, vr)
+                v_col = over(v_col, (98.0, 90.0, 82.0), rim * 0.45)
 
-            # Layer B: signature Dinggao cool ice-cobalt transmitted glow underneath lens
-            r_caustic = math.hypot(nx - 0.015, ny - 0.135)
-            if r_caustic < 0.66:
-                caustic_a = (1.0 - smoothstep(0.24, 0.66, r_caustic)) ** 1.7 * 0.32
-                col = blend_rgba_over(col, (34.0, 142.0, 255.0), caustic_a)
+                # 3. Terracotta Coral Center Record Label (#EA7A52 -> #C44E28)
+                d_label = vr - label_r
+                label_a = clamp(0.5 - d_label / aa)
+                if label_a > 0.0:
+                    tl = clamp((vdx * 0.5 + vdy * 0.8 + label_r) / (2.0 * label_r))
+                    l_col = mix3((238.0, 126.0, 84.0), (196.0, 76.0, 39.0), tl)
 
-            # 4. Optical Liquid-Glass Cobalt Lens Disc (r = 0.455)
-            disc_r = 0.455
-            d_disc = r - disc_r
-            disc_a = clamp(0.5 - d_disc / aa)
-            if disc_a > 0.0:
-                # Main cobalt optical gradient (top-left bright sky -> center vivid cobalt -> bottom-right deep royal)
-                t_disc = clamp((nx * 0.65 + ny * 0.85 + 0.62) / 1.24)
-                if t_disc < 0.48:
-                    lens_col = mix3((112.0, 202.0, 255.0), (26.0, 128.0, 255.0), t_disc / 0.48)
-                else:
-                    lens_col = mix3((26.0, 128.0, 255.0), (11.0, 72.0, 218.0), (t_disc - 0.48) / 0.52)
+                    # Fine warm-cream circular typography-style ring printed on label
+                    d_lring = abs(vr - 0.175) - 0.008
+                    lring_a = clamp(0.5 - d_lring / aa) * 0.45
+                    l_col = over(l_col, (252.0, 245.0, 234.0), lring_a)
 
-                # Inner convex spherical depth darkening near center-right & brightening near rim
-                norm_r = clamp(r / disc_r)
-                fresnel = smoothstep(0.62, 1.0, norm_r)
+                    # Subtle top-half botanical sage accent band on label for boutique edition feel
+                    if vdy < -0.055 and vr > 0.095 and vr < 0.215:
+                        band_a = smoothstep(-0.055, -0.075, vdy) * 0.22
+                        l_col = over(l_col, (255.0, 235.0, 212.0), band_a)
 
-                # Top-left crystalline liquid-glass curved arc sheen (clean optical refraction, not a blurry blob)
-                arc_dist = abs(r - 0.365)
-                arc_ang_align = smoothstep(0.15, 0.92, clamp((-nx * 0.65 - ny * 0.76) / max(r, 1e-5)))
-                spec_arc = (1.0 - smoothstep(0.0, 0.095, arc_dist)) * arc_ang_align * 0.34
-                # Very gentle broad daylight sheen across upper hemisphere
-                upper_sheen = smoothstep(0.15, -0.45, ny) * 0.12
-                lens_col = blend_rgba_over(lens_col, (255.0, 255.0, 255.0), spec_arc + upper_sheen)
+                    v_col = over(v_col, l_col, label_a)
 
-                # Bottom-right refracted internal ice-cyan caustic crescent (real optical lens edge)
-                dir_br = clamp((nx * 0.6 + ny * 0.8) / disc_r)
-                bounce = fresnel * smoothstep(0.10, 0.95, dir_br) * 0.66
-                lens_col = blend_rgba_over(lens_col, (175.0, 238.0, 255.0), bounce)
+                # 4. Warm Ivory Center Spindle Cap & Pin
+                d_spindle_ring = vr - 0.068
+                sr_a = clamp(0.5 - d_spindle_ring / aa)
+                if sr_a > 0.0:
+                    v_col = over(v_col, (250.0, 245.0, 236.0), sr_a)
+                d_pin = vr - 0.032
+                pin_a = clamp(0.5 - d_pin / aa)
+                if pin_a > 0.0:
+                    v_col = over(v_col, (48.0, 43.0, 39.0), pin_a)
 
-                # Razor-clean optical glass rim highlight + subtle ice dispersion
-                rim_band = smoothstep(0.89, 0.975, norm_r) * (1.0 - smoothstep(0.975, 1.015, norm_r))
-                dir_tl = clamp((-nx * 0.65 - ny * 0.75) / disc_r)
-                rim_col = mix3((148.0, 222.0, 255.0), (255.0, 255.0, 255.0), smoothstep(-0.25, 0.85, dir_tl))
-                lens_col = blend_rgba_over(lens_col, rim_col, rim_band * 0.82)
+                col = over(col, v_col, vinyl_a)
 
-                # Crisp micro-refraction ring just inside outer edge
-                inner_rim = smoothstep(0.84, 0.90, norm_r) * (1.0 - smoothstep(0.90, 0.94, norm_r))
-                lens_col = blend_rgba_over(lens_col, (12.0, 62.0, 190.0), inner_rim * 0.16)
+            # 5. Botanical Sage Subtle Wireless Broadcast Indicator Dot (bottom-right plinth corner)
+            d_led = math.hypot(nx - 0.62, ny - 0.60) - 0.052
+            led_a = clamp(0.5 - d_led / aa)
+            if led_a > 0.0:
+                led_col = mix3((112.0, 178.0, 134.0), (66.0, 128.0, 90.0), clamp((ny - 0.55) / 0.10))
+                col = over(col, led_col, led_a)
 
-                # Subtle shadow directly beneath play triangle for tactile depth
-                tri_sh_sdf = point_in_triangle_sdf(
-                    nx, ny - 0.022,
-                    tri_ax, tri_ay,
-                    tri_bx, tri_by,
-                    tri_cx, tri_cy,
-                ) - (tri_round + 0.012)
-                if tri_sh_sdf < 0.05:
-                    tsh_a = (1.0 - smoothstep(-0.02, 0.05, tri_sh_sdf)) * 0.24
-                    lens_col = blend_rgba_over(lens_col, (6.0, 40.0, 140.0), tsh_a)
+            # 6. Articulated Brushed Champagne/Silver Tonearm (cast shadow + arm + headshell + pivot)
+            d_arm1_sh = capsule_sdf(nx, ny - 0.032, piv_x, piv_y, elb_x, elb_y, 0.030)
+            d_arm2_sh = capsule_sdf(nx, ny - 0.032, elb_x, elb_y, tip_x, tip_y, 0.028)
+            d_head_sh = box_rot_sdf(nx, ny - 0.035, tip_x, tip_y, head_angle, 0.095, 0.052, 0.022)
+            d_tone_sh = min(d_arm1_sh, d_arm2_sh, d_head_sh)
+            if d_tone_sh < 0.06:
+                tsh_a = (1.0 - smoothstep(-0.01, 0.06, d_tone_sh)) * 0.24
+                col = over(col, (22.0, 18.0, 15.0), tsh_a)
 
-                # Pure crisp rounded white Play glyph
-                tri_sdf = point_in_triangle_sdf(
-                    nx, ny,
-                    tri_ax, tri_ay,
-                    tri_bx, tri_by,
-                    tri_cx, tri_cy,
-                ) - tri_round
-                tri_a = clamp(0.5 - tri_sdf / aa)
-                if tri_a > 0.0:
-                    # Delicate cool-white top-to-bottom sheen on the glyph
-                    glyph_col = mix3((255.0, 255.0, 255.0), (235.0, 245.0, 255.0), clamp((ny + 0.18) / 0.36))
-                    lens_col = blend_rgba_over(lens_col, glyph_col, tri_a)
+            # Tonearm rod segments
+            d_arm1 = capsule_sdf(nx, ny, piv_x, piv_y, elb_x, elb_y, 0.027)
+            d_arm2 = capsule_sdf(nx, ny, elb_x, elb_y, tip_x, tip_y, 0.025)
+            d_arm = min(d_arm1, d_arm2)
+            arm_a = clamp(0.5 - d_arm / aa)
+            if arm_a > 0.0:
+                arm_col = mix3((246.0, 242.0, 234.0), (194.0, 185.0, 170.0), clamp((nx - 0.25) / 0.45))
+                col = over(col, arm_col, arm_a)
 
-                col = blend_rgba_over(col, lens_col, disc_a)
+            # Sculpted Cartridge Headshell
+            d_head = box_rot_sdf(nx, ny, tip_x, tip_y, head_angle, 0.092, 0.050, 0.022)
+            head_a = clamp(0.5 - d_head / aa)
+            if head_a > 0.0:
+                h_col = mix3((252.0, 248.0, 241.0), (214.0, 206.0, 192.0), clamp((ny - tip_y + 0.06) / 0.12))
+                col = over(col, h_col, head_a)
 
-            # 5. Smooth Continuous Hairline Outer Bevel on Squircle Edge
-            if squircle and d_sq > -0.022:
-                edge_a = smoothstep(-0.022, -0.003, d_sq) * 0.60
-                rim_tint = mix3((234.0, 241.0, 250.0), (208.0, 220.0, 236.0), clamp((ny_raw + 0.8) / 1.6))
-                col = blend_rgba_over(col, rim_tint, edge_a)
+            # Brushed Tonearm Gimbal Pivot Base (top-right)
+            piv_r = math.hypot(nx - piv_x, ny - piv_y)
+            d_piv_outer = piv_r - 0.135
+            po_a = clamp(0.5 - d_piv_outer / aa)
+            if po_a > 0.0:
+                p_col = mix3((248.0, 244.0, 236.0), (206.0, 198.0, 184.0), clamp((ny - piv_y + 0.13) / 0.26))
+                col = over(col, p_col, po_a)
+                # Inner dark gimbal ring
+                d_piv_ring = abs(piv_r - 0.088) - 0.008
+                pr_a = clamp(0.5 - d_piv_ring / aa) * 0.40
+                col = over(col, (122.0, 114.0, 102.0), pr_a)
+                # Center pivot screw dot
+                d_piv_dot = piv_r - 0.044
+                pd_a = clamp(0.5 - d_piv_dot / aa)
+                col = over(col, (217.0, 101.0, 59.0), pd_a)
 
-            idx = row_offset + x * 4
+            # 7. Subtle Warm Paper Outer Bevel on Squircle Edge
+            if squircle and d_sq > -0.024:
+                edge_a = smoothstep(-0.024, -0.003, d_sq) * 0.65
+                rim_tint = mix3((255.0, 253.0, 248.0), (206.0, 196.0, 180.0), clamp((ny_raw + 0.8) / 1.6))
+                col = over(col, rim_tint, edge_a)
+
+            idx = row_off + x * 4
             buf[idx] = int(clamp(col[0], 0.0, 255.0))
             buf[idx + 1] = int(clamp(col[1], 0.0, 255.0))
             buf[idx + 2] = int(clamp(col[2], 0.0, 255.0))
@@ -303,7 +273,6 @@ def render_icon_rgba(size, squircle=True):
 
 
 def downsample_box(src_rgba, src_size, dst_size):
-    """High-quality area-averaging downsample (premultiplied alpha) for crisp small icons."""
     if src_size == dst_size:
         return src_rgba
     out = bytearray(dst_size * dst_size * 4)
@@ -340,16 +309,13 @@ def build_ico(png_map, out_ico_path):
     entries = []
     data_blobs = []
     offset = 6 + len(sizes) * 16
-
     for s in sizes:
         png_data = png_map[s]
         w_byte = 0 if s == 256 else s
         h_byte = 0 if s == 256 else s
-        entry = struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(png_data), offset)
-        entries.append(entry)
+        entries.append(struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(png_data), offset))
         data_blobs.append(png_data)
         offset += len(png_data)
-
     with open(out_ico_path, "wb") as f:
         f.write(struct.pack("<HHH", 0, 1, len(sizes)))
         for e in entries:
@@ -359,59 +325,43 @@ def build_ico(png_map, out_ico_path):
 
 
 def build_icns(png_map, out_icns_path):
-    # Apple ICNS PNG chunks: ic07 (128), ic08 (256), ic09 (512), ic10 (1024)
     chunks = []
     for ostype, s in ((b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)):
         pdata = png_map[s]
         chunks.append(ostype + struct.pack(">I", 8 + len(pdata)) + pdata)
-
     body = b"".join(chunks)
     with open(out_icns_path, "wb") as f:
         f.write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
 
 
 if __name__ == "__main__":
-    print("Rendering 1024x1024 squircle master icon...")
-    master_sq = render_icon_rgba(1024, squircle=True)
+    print("Rendering 1024x1024 warm turntable squircle icon...")
+    master_sq = render_turntable_icon(1024, squircle=True)
 
-    print("Rendering 1024x1024 full-bleed iOS icon...")
-    master_ios = render_icon_rgba(1024, squircle=False)
+    print("Rendering 1024x1024 full-bleed iOS turntable icon...")
+    master_ios = render_turntable_icon(1024, squircle=False)
 
     png_map = {1024: encode_png(1024, 1024, master_sq)}
     for sz in (512, 256, 192, 128, 64, 48, 32, 16):
-        down = downsample_box(master_sq, 1024, sz)
-        png_map[sz] = encode_png(sz, sz, down)
+        png_map[sz] = encode_png(sz, sz, downsample_box(master_sq, 1024, sz))
 
     ios_png = encode_png(1024, 1024, master_ios)
 
-    # Save assets PNGs
     for sz in (1024, 512, 192, 64):
         with open(os.path.join(ASSETS_DIR, f"icon-{sz}.png"), "wb") as f:
             f.write(png_map[sz])
 
-    # Save Windows .ico & macOS .icns
     ico_path = os.path.join(ASSETS_DIR, "app.ico")
     build_ico(png_map, ico_path)
 
     icns_path = os.path.join(ASSETS_DIR, "AppIcon.icns")
     build_icns(png_map, icns_path)
 
-    # Save Android launcher icons
-    android_192 = os.path.join(ANDROID_XXHDPI_DIR, "ic_launcher.png")
-    android_512 = os.path.join(ANDROID_XXXHDPI_DIR, "ic_launcher.png")
-    with open(android_192, "wb") as f:
+    with open(os.path.join(ANDROID_XXHDPI_DIR, "ic_launcher.png"), "wb") as f:
         f.write(png_map[192])
-    with open(android_512, "wb") as f:
+    with open(os.path.join(ANDROID_XXXHDPI_DIR, "ic_launcher.png"), "wb") as f:
         f.write(png_map[512])
-
-    # Save iOS AppIcon (1024x1024 opaque full-bleed)
-    ios_1024 = os.path.join(IOS_ICON_DIR, "icon-1024.png")
-    with open(ios_1024, "wb") as f:
+    with open(os.path.join(IOS_ICON_DIR, "icon-1024.png"), "wb") as f:
         f.write(ios_png)
 
-    print("Generated all icons successfully:")
-    print(" -", ico_path)
-    print(" -", icns_path)
-    print(" -", android_192)
-    print(" -", android_512)
-    print(" -", ios_1024)
+    print("Generated all Warm Listening Room turntable icons successfully.")

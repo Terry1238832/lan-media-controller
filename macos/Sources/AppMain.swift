@@ -18,14 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            btn.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "局域网媒体控制")
+            btn.image = NSImage(systemSymbolName: "opticaldisc", accessibilityDescription: "黑胶聆听室")
             btn.action = #selector(showMainWindow)
             btn.target = self
         }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开控制台", action: #selector(showMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "打开聆听室", action: #selector(showMainWindow), keyEquivalent: "o"))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 局域网媒体控制", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 黑胶聆听室", action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
         self.statusItem = item
 
@@ -80,7 +80,7 @@ struct LanMediaControllerApp: App {
     @StateObject private var lifecycle = RenderLifecycle()
 
     var body: some Scene {
-        WindowGroup("局域网媒体控制") {
+        WindowGroup("黑胶聆听室 · 局域网媒体控制") {
             ContentView(engine: engine, lifecycle: lifecycle)
                 .onAppear {
                     lifecycle.onTierChanged = { tier in
