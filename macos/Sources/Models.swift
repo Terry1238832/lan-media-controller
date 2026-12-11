@@ -16,12 +16,6 @@ enum PlatformType: String, Codable, CaseIterable {
     }
 }
 
-enum ConnectionMode: String {
-    case local = "本机"
-    case lan = "局域网直连"
-    case relay = "网络同步"
-}
-
 struct PlayerState: Codable, Equatable {
     var appName: String = ""
     var title: String = ""
@@ -58,63 +52,41 @@ struct PlayerState: Codable, Equatable {
     }
 }
 
-struct DeviceRecord: Identifiable, Equatable {
-    var id: String
-    var deviceName: String
-    var platform: PlatformType
-    var roomId: String
-    var roomName: String
-    var lanName: String
-    var ip: String
-    var subnet: String
-    var httpPort: Int
-    var lastSeen: Int64
-    var lastPacketTs: Int64
-    var connectionMode: ConnectionMode
-    var player: PlayerState
-}
-
-struct AvailableRoom: Identifiable, Equatable {
-    var id: String          // roomId
-    var roomName: String
-    var hostPlatform: PlatformType
-    var memberCount: Int
-    var isLanDirect: Bool
-}
-
-struct PresencePacket: Codable {
-    var v: Int = 2
-    var type: String = "presence"
-    var deviceId: String
-    var deviceName: String
-    var platform: String
-    var roomId: String
-    var roomName: String
-    var lanName: String
-    var ip: String
-    var subnet: String
-    var httpPort: Int
-    var ts: Int64
-    var player: PlayerState
-}
-
-struct LeavePacket: Codable {
-    var v: Int = 2
-    var type: String = "leave"
-    var deviceId: String
-    var roomId: String
-    var ts: Int64
-}
-
-struct CommandPacket: Codable {
-    var v: Int = 2
-    var type: String = "command"
+struct CommandPacket: Codable, Equatable {
+    var v: Int = 3
     var cmdId: String
-    var roomId: String
     var targetDeviceId: String
     var action: String
     var position: Double
     var ts: Int64
+}
+
+struct DeviceAnnouncement: Codable {
+    var v: Int = 3
+    var announce: Bool = false
+    var deviceId: String
+    var alias: String
+    var platform: String
+    var lanName: String
+    var ip: String
+    var subnet: String
+    var port: Int
+    var ts: Int64
+    var player: PlayerState
+    var pendingCommands: [CommandPacket]?
+}
+
+struct DeviceRecord: Identifiable, Equatable {
+    var id: String
+    var alias: String
+    var platform: PlatformType
+    var lanName: String
+    var ip: String
+    var subnet: String
+    var port: Int
+    var lastSeen: Int64
+    var lastPacketTs: Int64
+    var player: PlayerState
 }
 
 func nowMillis() -> Int64 {

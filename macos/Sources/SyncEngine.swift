@@ -1,90 +1,100 @@
 import Foundation
 import Network
-import CryptoKit
 import Darwin
 
+/// LocalSend-style pure LAN discovery & direct HTTP media control engine for macOS.
 @MainActor
 final class SyncEngine: ObservableObject {
-    static let udpPort: UInt16 = 41234
-    static let multicastGroup = "239.255.42.99"
-    static let relayBase = "https://ntfy.sh"
+    static let defaultPort: UInt16 = 53318
+    static let multicastGroup = "224.0.0.167"
 
     @Published var deviceName: String
-    @Published var currentRoomId: String
-    @Published var currentRoomName: String
     @Published var displayedLanName: String = "正在检测局域网..."
     @Published var localIP: String = ""
     @Published var localPlayer: PlayerState = PlayerState()
-    @Published var roomPeers: [DeviceRecord] = []
-    @Published var availableRooms: [AvailableRoom] = []
+    @Published var nearbyPeers: [DeviceRecord] = []
+    @Published var isScanning: Bool = false
+    @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
     @Published var uiTick: Int64 = nowMillis()
 
     let deviceId: String
-    var isHostingOwnRoom: Bool { currentRoomId == deviceId }
 
     private var localSubnet: String = ""
     private var resolvedRealSSID: String = ""
     private var broadcastAddresses: [String] = ["255.255.255.255"]
-    private var httpPort: Int = 41235
-    private var homeRelayTopic: String = ""
+    private var httpPort: Int = Int(SyncEngine.defaultPort)
 
     private let mediaController = MacMediaController()
-    private let netQueue = DispatchQueue(label: "com.local.lanmediacontroller.net", qos: .utility)
+    private let netQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macnet", qos: .utility)
+
+    private lazy var scanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.75
+        cfg.timeoutIntervalForResource = 0.9
+        cfg.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var syncSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 2.5
+        return URLSession(configuration: cfg)
+    }()
 
     private var udpSocket: Int32 = -1
     private var udpRunning = false
     private var started = false
     private var httpListener: NWListener?
-    private var relayTask: Task<Void, Never>?
     private var heartbeatTimer: Timer?
     private var uiTickerTimer: Timer?
-    private var netRefreshCounter = 0
+    private var tickCounter = 0
 
-    // All discovered peers on the LAN / Home network (both in our room and in other rooms)
-    private var allPeersById: [String: DeviceRecord] = [:]
+    private var peersById: [String: DeviceRecord] = [:]
+    private var pendingOutgoingCmds: [String: [CommandPacket]] = [:]
     private var executedCmdIds: Set<String> = []
-    private var startupMs: Int64 = nowMillis()
+    private let startupMs: Int64 = nowMillis()
 
     init() {
         let defaults = UserDefaults.standard
-        let resolvedId: String
         if let savedId = defaults.string(forKey: "lmc_v2_device_id"), !savedId.isEmpty {
-            resolvedId = savedId
+            self.deviceId = savedId
         } else {
             let newId = "mac-" + UUID().uuidString.prefix(8).lowercased()
             defaults.set(newId, forKey: "lmc_v2_device_id")
-            resolvedId = newId
+            self.deviceId = newId
         }
-        self.deviceId = resolvedId
 
-        let resolvedName: String
         if let savedName = defaults.string(forKey: "lmc_v2_device_name"), !savedName.isEmpty {
-            resolvedName = savedName
+            self.deviceName = savedName
         } else {
-            resolvedName = Host.current().localizedName ?? "Mac"
+            self.deviceName = Host.current().localizedName ?? "Mac"
         }
-        self.deviceName = resolvedName
-        // Default on launch: immediately host our own room named "<deviceName>的房间"
-        self.currentRoomId = resolvedId
-        self.currentRoomName = "\(resolvedName)的房间"
     }
 
     func start() {
         guard !started else { return }
         started = true
+        AutoStartManager.refreshPathIfEnabled()
+        autoStartEnabled = AutoStartManager.isEnabled()
+
         refreshNetworkInfo()
         startUDP()
-        startHTTPServer(startingPort: 41235)
-        resolveHomeRelayAndConnect()
+        startHTTPServer(startingPort: Int(Self.defaultPort))
 
         mediaController.onStateChanged = { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.localPlayer = state
-                self.broadcastPresence(includeRelay: true)
+                self.syncAllKnownPeers()
             }
         }
         mediaController.start()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.sendUdpAnnouncement(announce: true)
+            self?.scanNearbyDevices()
+        }
 
         heartbeatTimer?.invalidate()
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
@@ -104,7 +114,6 @@ final class SyncEngine: ObservableObject {
     func stop() {
         heartbeatTimer?.invalidate()
         uiTickerTimer?.invalidate()
-        relayTask?.cancel()
         mediaController.stop()
         httpListener?.cancel()
         udpRunning = false
@@ -114,50 +123,81 @@ final class SyncEngine: ObservableObject {
         }
     }
 
+    func setAutoStart(_ enabled: Bool) {
+        AutoStartManager.setEnabled(enabled)
+        autoStartEnabled = AutoStartManager.isEnabled()
+    }
+
     func saveDeviceName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         deviceName = trimmed
         UserDefaults.standard.set(trimmed, forKey: "lmc_v2_device_name")
-        if currentRoomId == deviceId {
-            currentRoomName = "\(trimmed)的房间"
-        }
-        broadcastPresence(includeRelay: true)
+        sendUdpAnnouncement(announce: false)
+        syncAllKnownPeers()
     }
 
-    func joinRoom(_ room: AvailableRoom) {
-        guard room.id != currentRoomId else { return }
-        let oldRoom = currentRoomId
-        if !oldRoom.isEmpty {
-            sendLeave(roomId: oldRoom)
+    /// LocalSend-style discovery: UDP Multicast + Broadcast + parallel HTTP /24 subnet sweep.
+    func scanNearbyDevices() {
+        guard !isScanning else { return }
+        isScanning = true
+        refreshNetworkInfo()
+        sendUdpAnnouncement(announce: true)
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { Task { @MainActor in self.isScanning = false } }
+
+            // Wait briefly if initial subnet snapshot is still resolving
+            if self.localSubnet.isEmpty {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            let subnet = self.localSubnet
+            let selfIp = self.localIP
+            guard !subnet.isEmpty else { return }
+
+            let payloadData = (try? JSONEncoder().encode(self.buildSelfAnnouncement(announce: false, forPeerId: nil))) ?? Data()
+            let ips = (1...254).map { "\(subnet).\($0)" }.filter { $0 != selfIp }
+
+            // Sweep in batches of 42 concurrent probes (~1.2s total for full /24)
+            let batchSize = 42
+            for startIdx in stride(from: 0, to: ips.count, by: batchSize) {
+                let endIdx = min(ips.count, startIdx + batchSize)
+                let slice = ips[startIdx..<endIdx]
+                await withTaskGroup(of: Void.self) { group in
+                    for ip in slice {
+                        group.addTask { [weak self] in
+                            guard let self else { return }
+                            _ = await self.registerWithPeer(ip: ip, port: Int(Self.defaultPort), body: payloadData, fast: true)
+                        }
+                    }
+                }
+            }
         }
-        currentRoomId = room.id
-        currentRoomName = room.roomName
-        rebuildDerivedLists()
-        broadcastPresence(includeRelay: true)
     }
 
-    func returnToOwnRoom() {
-        guard currentRoomId != deviceId else { return }
-        let oldRoom = currentRoomId
-        sendLeave(roomId: oldRoom)
-        currentRoomId = deviceId
-        currentRoomName = "\(deviceName)的房间"
-        rebuildDerivedLists()
-        broadcastPresence(includeRelay: true)
+    func connectManualIP(_ rawIP: String) async -> Bool {
+        let ip = rawIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ip.split(separator: ".").count == 4 else { return false }
+        guard let body = try? JSONEncoder().encode(buildSelfAnnouncement(announce: false, forPeerId: nil)) else { return false }
+        for port in Int(Self.defaultPort)...(Int(Self.defaultPort) + 4) {
+            if await registerWithPeer(ip: ip, port: port, body: body, fast: false) {
+                return true
+            }
+        }
+        return false
     }
 
     func sendCommand(to targetDeviceId: String, action: String, position: Double = 0) {
         if targetDeviceId == deviceId {
-            applyOptimisticLocal(action: action, position: position)
+            applyOptimistic(player: &localPlayer, action: action, position: position)
             mediaController.execute(action: action, position: position)
-            broadcastPresence(includeRelay: true)
+            syncAllKnownPeers()
             return
         }
 
         let cmd = CommandPacket(
             cmdId: "cmd-\(UUID().uuidString.prefix(8).lowercased())",
-            roomId: currentRoomId,
             targetDeviceId: targetDeviceId,
             action: action,
             position: position,
@@ -165,31 +205,68 @@ final class SyncEngine: ObservableObject {
         )
         executedCmdIds.insert(cmd.cmdId)
 
-        if var peer = allPeersById[targetDeviceId] {
+        var peerIP = ""
+        var peerPort = Int(Self.defaultPort)
+        if var peer = peersById[targetDeviceId] {
             applyOptimistic(player: &peer.player, action: action, position: position)
-            allPeersById[targetDeviceId] = peer
-            rebuildDerivedLists()
-
-            if !peer.ip.isEmpty && peer.httpPort > 0 {
-                sendHTTPCommand(cmd, ip: peer.ip, port: peer.httpPort)
-                sendUDPDirect(cmd, ip: peer.ip)
-            }
+            peersById[targetDeviceId] = peer
+            publishSortedPeers()
+            peerIP = peer.ip
+            peerPort = peer.port > 0 ? peer.port : Int(Self.defaultPort)
         }
 
-        if !homeRelayTopic.isEmpty {
-            publishToHomeRelay(payload: cmd)
+        guard !peerIP.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let ok = await self.postCommandDirect(cmd: cmd, ip: peerIP, port: peerPort)
+            if !ok {
+                self.pendingOutgoingCmds[targetDeviceId, default: []].append(cmd)
+            }
         }
     }
 
     // MARK: - Heartbeat & Network Info
 
     private func onHeartbeatTick() {
-        netRefreshCounter += 1
-        if netRefreshCounter % 10 == 0 {
-            refreshNetworkInfo()
-        }
+        tickCounter += 1
+        if tickCounter % 12 == 0 { refreshNetworkInfo() }
         pruneStalePeers()
-        broadcastPresence(includeRelay: netRefreshCounter % 5 == 0)
+        syncAllKnownPeers()
+        if tickCounter % 3 == 0 { sendUdpAnnouncement(announce: false) }
+        if tickCounter % 16 == 0 { scanNearbyDevices() }
+    }
+
+    private func syncAllKnownPeers() {
+        let targets = peersById.values.filter { !$0.ip.isEmpty }.map { ($0.id, $0.ip, $0.port > 0 ? $0.port : Int(Self.defaultPort)) }
+        guard !targets.isEmpty else { return }
+        for (peerId, ip, port) in targets {
+            guard let body = try? JSONEncoder().encode(buildSelfAnnouncement(announce: false, forPeerId: peerId)) else { continue }
+            Task { [weak self] in
+                _ = await self?.registerWithPeer(ip: ip, port: port, body: body, fast: false)
+            }
+        }
+    }
+
+    private func buildSelfAnnouncement(announce: Bool, forPeerId: String?) -> DeviceAnnouncement {
+        var pending: [CommandPacket]? = nil
+        if let pid = forPeerId, let list = pendingOutgoingCmds[pid], !list.isEmpty {
+            pending = list
+            pendingOutgoingCmds[pid] = []
+        }
+        return DeviceAnnouncement(
+            v: 3,
+            announce: announce,
+            deviceId: deviceId,
+            alias: deviceName,
+            platform: PlatformType.macos.rawValue,
+            lanName: resolvedRealSSID,
+            ip: localIP,
+            subnet: localSubnet,
+            port: httpPort,
+            ts: nowMillis(),
+            player: localPlayer,
+            pendingCommands: pending
+        )
     }
 
     private func refreshNetworkInfo() {
@@ -216,92 +293,6 @@ final class SyncEngine: ObservableObject {
         } else {
             displayedLanName = "本地局域网"
         }
-    }
-
-    private func adoptSubnetLanNameIfValid(_ candidate: String, peerSubnet: String) {
-        guard !MacNetworkInfo.isValidSSID(resolvedRealSSID) else { return }
-        guard !localSubnet.isEmpty && peerSubnet == localSubnet else { return }
-        guard MacNetworkInfo.isValidSSID(candidate) else { return }
-        resolvedRealSSID = candidate
-        updateDisplayedLanName()
-    }
-
-    // MARK: - Home NAT Discovery Channel (Zero-Code Firewall Bypass)
-
-    private func resolveHomeRelayAndConnect() {
-        Task { [weak self] in
-            let endpoints = ["https://api4.ipify.org", "https://ipv4.icanhazip.com"]
-            var publicIP = ""
-            for ep in endpoints {
-                guard let url = URL(string: ep) else { continue }
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 3.0
-                if let (data, _) = try? await URLSession.shared.data(for: req),
-                   let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   str.split(separator: ".").count == 4 {
-                    publicIP = str
-                    break
-                }
-            }
-            guard !publicIP.isEmpty else { return }
-            let digest = SHA256.hash(data: Data("lmc-v2-home:\(publicIP)".utf8))
-            let hex = digest.map { String(format: "%02x", $0) }.joined()
-            let topic = "lmc_v2_home_\(hex.prefix(16))"
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.homeRelayTopic = topic
-                self.startRelaySubscription(topic: topic)
-                self.broadcastPresence(includeRelay: true)
-            }
-        }
-    }
-
-    private func startRelaySubscription(topic: String) {
-        relayTask?.cancel()
-        guard let url = URL(string: "\(SyncEngine.relayBase)/\(topic)/sse?since=1m") else { return }
-
-        relayTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    var req = URLRequest(url: url)
-                    req.timeoutInterval = 300
-                    let (bytes, _) = try await URLSession.shared.bytes(for: req)
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
-                        guard line.hasPrefix("data:") else { continue }
-                        let jsonPart = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                        guard let outerData = jsonPart.data(using: .utf8),
-                              let outer = try? JSONSerialization.jsonObject(with: outerData) as? [String: Any],
-                              (outer["event"] as? String) == "message",
-                              let msgStr = outer["message"] as? String,
-                              let msgData = msgStr.data(using: .utf8) else { continue }
-                        await MainActor.run { [weak self] in
-                            self?.handleIncomingPacket(data: msgData, source: .relay, senderIP: "")
-                        }
-                    }
-                } catch {
-                    if Task.isCancelled { break }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                }
-            }
-        }
-    }
-
-    private func publishToHomeRelay<T: Encodable>(payload: T) {
-        guard !homeRelayTopic.isEmpty,
-              let url = URL(string: "\(SyncEngine.relayBase)/\(homeRelayTopic)"),
-              let body = try? JSONEncoder().encode(payload) else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 3.0
-        req.httpBody = body
-        URLSession.shared.dataTask(with: req).resume()
-    }
-
-    // MARK: - Optimistic Updates
-
-    private func applyOptimisticLocal(action: String, position: Double) {
-        applyOptimistic(player: &localPlayer, action: action, position: position)
     }
 
     private func applyOptimistic(player: inout PlayerState, action: String, position: Double) {
@@ -332,7 +323,47 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    // MARK: - UDP Discovery & Presence (Port 41234)
+    // MARK: - HTTP Client Helpers
+
+    private func registerWithPeer(ip: String, port: Int, body: Data, fast: Bool) async -> Bool {
+        guard let url = URL(string: "http://\(ip):\(port)/api/lmc/v1/register") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let session = fast ? scanSession : syncSession
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let httpResp = resp as? HTTPURLResponse, httpResp.statusCode == 200 else { return false }
+            if !data.isEmpty {
+                _ = ingestAnnouncement(data: data, senderIP: ip, replyIfAnnounce: false)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func postCommandDirect(cmd: CommandPacket, ip: String, port: Int) async -> Bool {
+        guard let url = URL(string: "http://\(ip):\(port)/api/lmc/v1/command"),
+              let body = try? JSONEncoder().encode(cmd) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        do {
+            let (data, resp) = try await syncSession.data(for: req)
+            guard let httpResp = resp as? HTTPURLResponse, httpResp.statusCode == 200 else { return false }
+            if !data.isEmpty {
+                _ = ingestAnnouncement(data: data, senderIP: ip, replyIfAnnounce: false)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - UDP Multicast (224.0.0.167:53318) & Broadcast
 
     private func startUDP() {
         netQueue.async { [weak self] in
@@ -348,7 +379,7 @@ final class SyncEngine: ObservableObject {
             var bindAddr = sockaddr_in()
             bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             bindAddr.sin_family = sa_family_t(AF_INET)
-            bindAddr.sin_port = SyncEngine.udpPort.bigEndian
+            bindAddr.sin_port = Self.defaultPort.bigEndian
             bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
 
             let bindRes = withUnsafePointer(to: &bindAddr) {
@@ -362,7 +393,7 @@ final class SyncEngine: ObservableObject {
             }
 
             var mreq = ip_mreq()
-            inet_pton(AF_INET, SyncEngine.multicastGroup, &mreq.imr_multiaddr)
+            inet_pton(AF_INET, Self.multicastGroup, &mreq.imr_multiaddr)
             mreq.imr_interface = in_addr(s_addr: INADDR_ANY)
             setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, socklen_t(MemoryLayout<ip_mreq>.size))
 
@@ -385,7 +416,7 @@ final class SyncEngine: ObservableObject {
                     inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN))
                     let senderIP = String(cString: ipBuf)
                     Task { @MainActor [weak self] in
-                        self?.handleIncomingPacket(data: data, source: .lan, senderIP: senderIP)
+                        _ = self?.ingestAnnouncement(data: data, senderIP: senderIP, replyIfAnnounce: true)
                     }
                 } else if !self.udpRunning {
                     break
@@ -394,81 +425,17 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    private func broadcastPresence(includeRelay: Bool) {
-        let packet = PresencePacket(
-            deviceId: deviceId,
-            deviceName: deviceName,
-            platform: PlatformType.macos.rawValue,
-            roomId: currentRoomId,
-            roomName: currentRoomName,
-            lanName: resolvedRealSSID,
-            ip: localIP,
-            subnet: localSubnet,
-            httpPort: httpPort,
-            ts: nowMillis(),
-            player: localPlayer
-        )
-        guard let data = try? JSONEncoder().encode(packet) else { return }
-
+    private func sendUdpAnnouncement(announce: Bool) {
+        guard udpSocket >= 0,
+              let data = try? JSONEncoder().encode(buildSelfAnnouncement(announce: announce, forPeerId: nil)) else { return }
         var targets = Set(broadcastAddresses)
-        targets.insert(SyncEngine.multicastGroup)
+        targets.insert(Self.multicastGroup)
         targets.insert("255.255.255.255")
-
-        var knownPeerEndpoints: [(ip: String, port: Int)] = []
-        for peer in allPeersById.values where !peer.ip.isEmpty {
-            targets.insert(peer.ip)
-            if peer.httpPort > 0 {
-                knownPeerEndpoints.append((peer.ip, peer.httpPort))
-            }
-        }
-
-        let fd = udpSocket
-        if fd >= 0 {
-            netQueue.async {
-                for host in targets {
-                    Self.sendUDPData(fd: fd, data: data, host: host, port: SyncEngine.udpPort)
-                }
-            }
-        }
-
-        for ep in knownPeerEndpoints {
-            if let url = URL(string: "http://\(ep.ip):\(ep.port)/api/presence") {
-                var req = URLRequest(url: url)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 1.5
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = data
-                URLSession.shared.dataTask(with: req).resume()
-            }
-        }
-
-        if includeRelay && !homeRelayTopic.isEmpty {
-            publishToHomeRelay(payload: packet)
-        }
-    }
-
-    private func sendLeave(roomId: String) {
-        let packet = LeavePacket(deviceId: deviceId, roomId: roomId, ts: nowMillis())
-        guard let data = try? JSONEncoder().encode(packet) else { return }
-
-        var targets = Set(broadcastAddresses)
-        targets.insert(SyncEngine.multicastGroup)
-        let fd = udpSocket
-        if fd >= 0 {
-            netQueue.async {
-                for host in targets {
-                    Self.sendUDPData(fd: fd, data: data, host: host, port: SyncEngine.udpPort)
-                }
-            }
-        }
-        publishToHomeRelay(payload: packet)
-    }
-
-    private func sendUDPDirect(_ cmd: CommandPacket, ip: String) {
-        guard let data = try? JSONEncoder().encode(cmd), udpSocket >= 0 else { return }
         let fd = udpSocket
         netQueue.async {
-            Self.sendUDPData(fd: fd, data: data, host: ip, port: SyncEngine.udpPort)
+            for host in targets {
+                Self.sendUDPData(fd: fd, data: data, host: host, port: Self.defaultPort)
+            }
         }
     }
 
@@ -488,10 +455,11 @@ final class SyncEngine: ObservableObject {
         }
     }
 
-    // MARK: - Direct LAN HTTP Server (NWListener on 41235..41245)
+    // MARK: - Direct LAN HTTP Server (NWListener on 53318..53322)
 
     private func startHTTPServer(startingPort: Int) {
-        guard startingPort <= 41245, let nwPort = NWEndpoint.Port(rawValue: UInt16(startingPort)) else { return }
+        guard startingPort <= Int(Self.defaultPort) + 4,
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(startingPort)) else { return }
         do {
             let listener = try NWListener(using: .tcp, on: nwPort)
             listener.stateUpdateHandler = { [weak self, weak listener] state in
@@ -522,7 +490,7 @@ final class SyncEngine: ObservableObject {
     }
 
     private nonisolated func receiveHTTPData(conn: NWConnection, accumulated: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, isComplete, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, isComplete, error in
             var buffer = accumulated
             if let data { buffer.append(data) }
 
@@ -530,167 +498,141 @@ final class SyncEngine: ObservableObject {
             if let sep = raw.range(of: "\r\n\r\n") {
                 let headerPart = String(raw[..<sep.lowerBound])
                 let bodyStr = String(raw[sep.upperBound...])
+                let headerLines = headerPart.split(separator: "\r\n")
+                let requestLine = headerLines.first.map(String.init) ?? ""
                 var expectedLen = 0
-                for line in headerPart.split(separator: "\r\n") {
+                for line in headerLines {
                     let lower = line.lowercased()
                     if lower.hasPrefix("content-length:") {
                         expectedLen = Int(lower.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
                     }
                 }
-                let bodyByteCount = bodyStr.utf8.count
-                if expectedLen > 0 && bodyByteCount < expectedLen && !isComplete && error == nil {
+                if expectedLen > 0 && bodyStr.utf8.count < expectedLen && !isComplete && error == nil {
                     self?.receiveHTTPData(conn: conn, accumulated: buffer)
                     return
                 }
-                if let bodyData = bodyStr.data(using: .utf8), !bodyData.isEmpty {
-                    Task { @MainActor [weak self] in
-                        self?.handleIncomingPacket(data: bodyData, source: .lan, senderIP: "")
+
+                var remoteIP = ""
+                if case .hostPort(let host, _) = conn.endpoint {
+                    let rawHost = "\(host)"
+                    if let pct = rawHost.firstIndex(of: "%") {
+                        remoteIP = String(rawHost[..<pct])
+                    } else {
+                        remoteIP = rawHost
+                    }
+                    if remoteIP.hasPrefix("::ffff:") {
+                        remoteIP = String(remoteIP.dropFirst("::ffff:".count))
                     }
                 }
-            } else if !isComplete && error == nil && buffer.count < 16384 {
+
+                let bodyData = bodyStr.data(using: .utf8) ?? Data()
+                Task { @MainActor [weak self] in
+                    guard let self else { conn.cancel(); return }
+                    var callerId: String? = nil
+                    if requestLine.contains("/api/lmc/v1/command") {
+                        if let cmd = try? JSONDecoder().decode(CommandPacket.self, from: bodyData) {
+                            self.executeIncomingCommand(cmd)
+                        }
+                    } else if requestLine.contains("/api/lmc/v1/register") {
+                        callerId = self.ingestAnnouncement(data: bodyData, senderIP: remoteIP, replyIfAnnounce: false)
+                    }
+                    let respObj = self.buildSelfAnnouncement(announce: false, forPeerId: callerId)
+                    let respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
+                    let respHeader = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
+                    var full = Data(respHeader.utf8)
+                    full.append(respBody)
+                    conn.send(content: full, completion: .contentProcessed { _ in conn.cancel() })
+                }
+                return
+            } else if !isComplete && error == nil && buffer.count < 32768 {
                 self?.receiveHTTPData(conn: conn, accumulated: buffer)
                 return
             }
-
-            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
-            conn.send(content: resp.data(using: .utf8), completion: .contentProcessed { _ in
-                conn.cancel()
-            })
+            conn.cancel()
         }
     }
 
-    private func sendHTTPCommand(_ cmd: CommandPacket, ip: String, port: Int) {
-        guard let url = URL(string: "http://\(ip):\(port)/api/command"),
-              let body = try? JSONEncoder().encode(cmd) else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 1.5
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
-        URLSession.shared.dataTask(with: req).resume()
-    }
+    // MARK: - Unified Ingestion
 
-    // MARK: - Unified Incoming Packet Handler
+    private func ingestAnnouncement(data: Data, senderIP: String, replyIfAnnounce: Bool) -> String? {
+        guard let pkt = try? JSONDecoder().decode(DeviceAnnouncement.self, from: data) else { return nil }
+        guard !pkt.deviceId.isEmpty && pkt.deviceId != deviceId else { return nil }
 
-    private func handleIncomingPacket(data: Data, source: ConnectionMode, senderIP: String) {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["type"] as? String else { return }
+        if !MacNetworkInfo.isValidSSID(resolvedRealSSID)
+            && !localSubnet.isEmpty && pkt.subnet == localSubnet
+            && MacNetworkInfo.isValidSSID(pkt.lanName) {
+            resolvedRealSSID = pkt.lanName
+            updateDisplayedLanName()
+        }
+
+        if let pending = pkt.pendingCommands {
+            for cmd in pending { executeIncomingCommand(cmd) }
+        }
 
         let now = nowMillis()
+        let effIP = (!senderIP.isEmpty && senderIP != "0.0.0.0" && senderIP != "127.0.0.1") ? senderIP : pkt.ip
+        let effPort = pkt.port > 0 ? pkt.port : Int(Self.defaultPort)
 
-        if type == "presence", let pkt = try? JSONDecoder().decode(PresencePacket.self, from: data) {
-            guard !pkt.deviceId.isEmpty && pkt.deviceId != deviceId else { return }
+        let isNew = peersById[pkt.deviceId] == nil
+        if let existing = peersById[pkt.deviceId] {
+            if pkt.ts > 0 && pkt.ts < existing.lastPacketTs { return pkt.deviceId }
+            peersById[pkt.deviceId] = DeviceRecord(
+                id: pkt.deviceId,
+                alias: pkt.alias.isEmpty ? existing.alias : pkt.alias,
+                platform: PlatformType(rawValue: pkt.platform) ?? existing.platform,
+                lanName: pkt.lanName,
+                ip: effIP.isEmpty ? existing.ip : effIP,
+                subnet: pkt.subnet,
+                port: effPort,
+                lastSeen: now,
+                lastPacketTs: pkt.ts,
+                player: pkt.player
+            )
+        } else {
+            peersById[pkt.deviceId] = DeviceRecord(
+                id: pkt.deviceId,
+                alias: pkt.alias.isEmpty ? "设备" : pkt.alias,
+                platform: PlatformType(rawValue: pkt.platform) ?? .windows,
+                lanName: pkt.lanName,
+                ip: effIP,
+                subnet: pkt.subnet,
+                port: effPort,
+                lastSeen: now,
+                lastPacketTs: pkt.ts,
+                player: pkt.player
+            )
+        }
+        publishSortedPeers()
 
-            adoptSubnetLanNameIfValid(pkt.lanName, peerSubnet: pkt.subnet)
-
-            let effectiveIP = !senderIP.isEmpty ? senderIP : pkt.ip
-            let roomId = pkt.roomId.isEmpty ? pkt.deviceId : pkt.roomId
-            let roomName = pkt.roomName.isEmpty ? "\(pkt.deviceName)的房间" : pkt.roomName
-
-            // If we joined this host's room and the host renamed itself, mirror the updated room name
-            if roomId == currentRoomId && pkt.deviceId == roomId && !roomName.isEmpty && currentRoomName != roomName {
-                currentRoomName = roomName
-            }
-
-            var isBrandNew = false
-            if let existing = allPeersById[pkt.deviceId] {
-                if pkt.ts < existing.lastPacketTs { return }
-                let mode: ConnectionMode = (source == .lan || existing.connectionMode == .lan) ? .lan : .relay
-                allPeersById[pkt.deviceId] = DeviceRecord(
-                    id: pkt.deviceId,
-                    deviceName: pkt.deviceName,
-                    platform: PlatformType(rawValue: pkt.platform) ?? .windows,
-                    roomId: roomId,
-                    roomName: roomName,
-                    lanName: pkt.lanName,
-                    ip: effectiveIP.isEmpty ? existing.ip : effectiveIP,
-                    subnet: pkt.subnet,
-                    httpPort: pkt.httpPort > 0 ? pkt.httpPort : existing.httpPort,
-                    lastSeen: now,
-                    lastPacketTs: pkt.ts,
-                    connectionMode: mode,
-                    player: pkt.player
-                )
-            } else {
-                isBrandNew = true
-                allPeersById[pkt.deviceId] = DeviceRecord(
-                    id: pkt.deviceId,
-                    deviceName: pkt.deviceName,
-                    platform: PlatformType(rawValue: pkt.platform) ?? .windows,
-                    roomId: roomId,
-                    roomName: roomName,
-                    lanName: pkt.lanName,
-                    ip: effectiveIP,
-                    subnet: pkt.subnet,
-                    httpPort: pkt.httpPort,
-                    lastSeen: now,
-                    lastPacketTs: pkt.ts,
-                    connectionMode: source,
-                    player: pkt.player
-                )
-            }
-
-            rebuildDerivedLists()
-            if isBrandNew {
-                broadcastPresence(includeRelay: true)
-            }
-        } else if type == "leave", let pkt = try? JSONDecoder().decode(LeavePacket.self, from: data) {
-            guard pkt.deviceId != deviceId else { return }
-            if var existing = allPeersById[pkt.deviceId], pkt.ts >= existing.lastPacketTs, existing.roomId == pkt.roomId {
-                // Peer returned to its own room
-                existing.roomId = existing.id
-                existing.roomName = "\(existing.deviceName)的房间"
-                existing.lastPacketTs = pkt.ts
-                allPeersById[pkt.deviceId] = existing
-                rebuildDerivedLists()
-            }
-        } else if type == "command", let cmd = try? JSONDecoder().decode(CommandPacket.self, from: data) {
-            guard !executedCmdIds.contains(cmd.cmdId) else { return }
-            guard cmd.ts >= startupMs - 5000 else { return }
-            guard cmd.roomId == currentRoomId else { return }
-            executedCmdIds.insert(cmd.cmdId)
-
-            if cmd.targetDeviceId == deviceId {
-                applyOptimisticLocal(action: cmd.action, position: cmd.position)
-                mediaController.execute(action: cmd.action, position: cmd.position)
-                broadcastPresence(includeRelay: true)
+        if ((replyIfAnnounce && pkt.announce) || isNew) && !effIP.isEmpty {
+            if let body = try? JSONEncoder().encode(buildSelfAnnouncement(announce: false, forPeerId: pkt.deviceId)) {
+                Task { [weak self] in
+                    _ = await self?.registerWithPeer(ip: effIP, port: effPort, body: body, fast: false)
+                }
             }
         }
+        return pkt.deviceId
+    }
+
+    private func executeIncomingCommand(_ cmd: CommandPacket) {
+        guard !cmd.cmdId.isEmpty, cmd.ts >= startupMs - 5000 else { return }
+        guard cmd.targetDeviceId.isEmpty || cmd.targetDeviceId == deviceId else { return }
+        guard !executedCmdIds.contains(cmd.cmdId) else { return }
+        executedCmdIds.insert(cmd.cmdId)
+
+        applyOptimistic(player: &localPlayer, action: cmd.action, position: cmd.position)
+        mediaController.execute(action: cmd.action, position: cmd.position)
+        syncAllKnownPeers()
     }
 
     private func pruneStalePeers() {
         let now = nowMillis()
-        let before = allPeersById.count
-        allPeersById = allPeersById.filter { now - $0.value.lastSeen < 25_000 }
-        if allPeersById.count != before {
-            rebuildDerivedLists()
-        }
+        let before = peersById.count
+        peersById = peersById.filter { now - $0.value.lastSeen < 20_000 }
+        if peersById.count != before { publishSortedPeers() }
     }
 
-    private func rebuildDerivedLists() {
-        // 1. Peers inside our current room
-        roomPeers = allPeersById.values
-            .filter { $0.roomId == currentRoomId }
-            .sorted { $0.deviceName.localizedCompare($1.deviceName) == .orderedAscending }
-
-        // 2. Other active rooms available to join directly (one click, no code!)
-        var grouped: [String: [DeviceRecord]] = [:]
-        for peer in allPeersById.values where peer.roomId != currentRoomId {
-            grouped[peer.roomId, default: []].append(peer)
-        }
-
-        var rooms: [AvailableRoom] = []
-        for (rId, members) in grouped {
-            let host = members.first(where: { $0.id == rId }) ?? members[0]
-            let isLan = members.contains(where: { $0.connectionMode == .lan })
-            rooms.append(AvailableRoom(
-                id: rId,
-                roomName: host.roomName.isEmpty ? "\(host.deviceName)的房间" : host.roomName,
-                hostPlatform: host.platform,
-                memberCount: members.count,
-                isLanDirect: isLan
-            ))
-        }
-        availableRooms = rooms.sorted { $0.roomName.localizedCompare($1.roomName) == .orderedAscending }
+    private func publishSortedPeers() {
+        nearbyPeers = peersById.values.sorted { $0.alias.localizedCompare($1.alias) == .orderedAscending }
     }
 }

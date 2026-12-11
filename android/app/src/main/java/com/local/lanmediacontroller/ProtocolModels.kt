@@ -65,28 +65,44 @@ data class PlayerState(
     }
 }
 
+data class CommandPacket(
+    val cmdId: String,
+    val targetDeviceId: String,
+    val action: String,
+    val position: Double,
+    val ts: Long
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("v", 3)
+        put("cmdId", cmdId)
+        put("targetDeviceId", targetDeviceId)
+        put("action", action)
+        put("position", position)
+        put("ts", ts)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): CommandPacket = CommandPacket(
+            cmdId = obj.optString("cmdId", ""),
+            targetDeviceId = obj.optString("targetDeviceId", ""),
+            action = obj.optString("action", "toggle"),
+            position = obj.optDouble("position", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            ts = obj.optLong("ts", 0L)
+        )
+    }
+}
+
 data class DeviceRecord(
     val deviceId: String,
-    val deviceName: String,
+    val alias: String,
     val platform: String,
-    val roomId: String,
-    val roomName: String,
     val lanName: String,
     val ip: String,
     val subnet: String,
-    val httpPort: Int,
+    val port: Int,
     val lastSeen: Long,
     val lastPacketTs: Long,
-    val connectionMode: String,
     val player: PlayerState
-)
-
-data class AvailableRoom(
-    val roomId: String,
-    val roomName: String,
-    val hostPlatform: String,
-    val memberCount: Int,
-    val isLanDirect: Boolean
 )
 
 object FormatUtil {

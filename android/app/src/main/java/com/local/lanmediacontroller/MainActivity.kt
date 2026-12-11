@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,11 +32,10 @@ class MainActivity : Activity() {
     private lateinit var lanNameText: TextView
     private lateinit var permissionBanner: LinearLayout
     private lateinit var deviceNameEdit: EditText
-    private lateinit var roomRoleBadge: TextView
-    private lateinit var currentRoomNameText: TextView
-    private lateinit var returnOwnRoomBtn: Button
-    private lateinit var emptyRoomsHint: TextView
-    private lateinit var availableRoomsContainer: LinearLayout
+    private lateinit var autoStartCheck: CheckBox
+    private lateinit var scanBtn: Button
+    private lateinit var manualIpRow: LinearLayout
+    private lateinit var manualIpEdit: EditText
     private lateinit var deviceCountText: TextView
     private lateinit var playersContainer: LinearLayout
 
@@ -81,6 +81,7 @@ class MainActivity : Activity() {
 
         buildLayout()
         deviceNameEdit.setText(SyncEngine.deviceName)
+        autoStartCheck.isChecked = SyncEngine.isAutoStartEnabled(this)
         SyncEngine.addListener(syncListener)
         refreshUI()
         mainHandler.postDelayed(ticker, 500)
@@ -128,7 +129,7 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#F8FAFC"))
         })
         titleCol.addView(TextView(this).apply {
-            text = "Native Android · 启动自动开房"
+            text = "LocalSend 极简直连 · 发现即控制"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
         })
@@ -175,7 +176,7 @@ class MainActivity : Activity() {
         }
         root.addView(permissionBanner)
 
-        // Identity & Auto-Host Room Panel
+        // Local Identity, Auto-Start & Scan Panel
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(14), dp(14), dp(14))
@@ -192,19 +193,31 @@ class MainActivity : Activity() {
                 bottomMargin = dp(8)
             }
             addView(TextView(context).apply {
-                text = "本机设备名称"
+                text = "本机名称"
                 textSize = 12f
                 setTextColor(Color.parseColor("#94A3B8"))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             addView(TextView(context).apply {
                 text = "Android"
                 textSize = 11f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#34D399"))
-                setPadding(dp(9), dp(3), dp(9), dp(3))
+                setPadding(dp(8), dp(2), dp(8), dp(2))
                 background = roundedBg("#143C33", 7)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(8)
+                }
             })
+            addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            autoStartCheck = CheckBox(context).apply {
+                text = "开机自启"
+                textSize = 12f
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setOnCheckedChangeListener { _, checked ->
+                    SyncEngine.setAutoStartEnabled(this@MainActivity, checked)
+                }
+            }
+            addView(autoStartCheck)
         }
         panel.addView(idHeader)
 
@@ -235,98 +248,83 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener {
                 SyncEngine.saveDeviceName(deviceNameEdit.text.toString())
-                Toast.makeText(this@MainActivity, "设备名称与房间名已更新", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "设备名称已保存", Toast.LENGTH_SHORT).show()
             }
         }
         nameRow.addView(deviceNameEdit)
         nameRow.addView(saveBtn)
         panel.addView(nameRow)
 
-        // Divider
-        panel.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#24334F"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
-                bottomMargin = dp(12)
-            }
-        })
-
-        // Current Room Banner
-        val curRoomRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
-        }
-        val curRoomCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val curLabelRow = LinearLayout(this).apply {
+        // Scan + Manual IP Row
+        val scanRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        curLabelRow.addView(TextView(this).apply {
-            text = "当前所在房间"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-        })
-        roomRoleBadge = TextView(this).apply {
-            text = "默认已开房"
-            textSize = 10f
+        scanBtn = Button(this).apply {
+            text = "🔄 扫描附近设备"
+            textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(7), dp(2), dp(7), dp(2))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(8)
+            setTextColor(Color.WHITE)
+            background = roundedBg("#3B82F6", 10)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
             }
+            setOnClickListener { SyncEngine.scanNearbyDevices() }
         }
-        curLabelRow.addView(roomRoleBadge)
-        curRoomCol.addView(curLabelRow)
-
-        currentRoomNameText = TextView(this).apply {
-            text = "我的房间"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F8FAFC"))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        curRoomCol.addView(currentRoomNameText)
-        curRoomRow.addView(curRoomCol)
-
-        returnOwnRoomBtn = Button(this).apply {
-            text = "回到我的房间"
+        val toggleIpBtn = Button(this).apply {
+            text = "+ 手动 IP"
             textSize = 12f
             setTextColor(Color.WHITE)
-            background = roundedBg("#DC2626", 9)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            visibility = View.GONE
-            setOnClickListener { SyncEngine.returnToOwnRoom() }
-        }
-        curRoomRow.addView(returnOwnRoomBtn)
-        panel.addView(curRoomRow)
-
-        // Discoverable Other Rooms (One-Click Join)
-        panel.addView(TextView(this).apply {
-            text = "可加入的其他设备房间"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#94A3B8"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+            background = roundedBg("#24334E", 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                manualIpRow.visibility = if (manualIpRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
-        })
-        emptyRoomsHint = TextView(this).apply {
-            text = "正在自动发现其他设备房间，对方打开软件后可直接点击加入..."
-            textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
         }
-        panel.addView(emptyRoomsHint)
+        scanRow.addView(scanBtn)
+        scanRow.addView(toggleIpBtn)
+        panel.addView(scanRow)
 
-        availableRoomsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        manualIpRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+            }
         }
-        panel.addView(availableRoomsContainer)
+        manualIpEdit = EditText(this).apply {
+            hint = "输入局域网 IP（如 10.0.0.206）"
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            isSingleLine = true
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = roundedBg("#090E1A", 10, "#24334F")
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val connectIpBtn = Button(this).apply {
+            text = "直连"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            background = roundedBg("#10B981", 10)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener {
+                val target = manualIpEdit.text.toString()
+                SyncEngine.connectManualIp(target) { ok ->
+                    mainHandler.post {
+                        Toast.makeText(this@MainActivity, if (ok) "已直连设备" else "该 IP 未响应", Toast.LENGTH_SHORT).show()
+                        if (ok) manualIpEdit.setText("")
+                    }
+                }
+            }
+        }
+        manualIpRow.addView(manualIpEdit)
+        manualIpRow.addView(connectIpBtn)
+        panel.addView(manualIpRow)
         root.addView(panel)
 
         // Section Header
@@ -337,23 +335,21 @@ class MainActivity : Activity() {
             }
         }
         secRow.addView(TextView(this).apply {
-            text = "房间内设备播放器"
+            text = "附近设备播放器（发现即控制）"
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         deviceCountText = TextView(this).apply {
-            text = "共 1 台设备在线"
+            text = "本机 + 0 台附近设备"
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
         }
         secRow.addView(deviceCountText)
         root.addView(secRow)
 
-        playersContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        playersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(playersContainer)
 
         setContentView(scroll)
@@ -362,80 +358,15 @@ class MainActivity : Activity() {
     private fun refreshUI() {
         lanNameText.text = SyncEngine.displayedLanName
         permissionBanner.visibility = if (AndroidMediaController.isNotificationAccessGranted(this)) View.GONE else View.VISIBLE
+        scanBtn.text = if (SyncEngine.isScanning) "正在扫描局域网设备..." else "🔄 扫描附近设备"
 
-        currentRoomNameText.text = SyncEngine.currentRoomName
-        val hostingOwn = SyncEngine.isHostingOwnRoom
-        roomRoleBadge.text = if (hostingOwn) "默认已开房" else "已加入对方房间"
-        roomRoleBadge.background = roundedBg(if (hostingOwn) "#143C33" else "#1E3A5F", 6)
-        roomRoleBadge.setTextColor(Color.parseColor(if (hostingOwn) "#34D399" else "#60A5FA"))
-        returnOwnRoomBtn.visibility = if (hostingOwn) View.GONE else View.VISIBLE
-
-        val rooms = SyncEngine.getAvailableRoomsSnapshot()
-        availableRoomsContainer.removeAllViews()
-        if (rooms.isEmpty()) {
-            emptyRoomsHint.visibility = View.VISIBLE
-        } else {
-            emptyRoomsHint.visibility = View.GONE
-            for (room in rooms) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(10), dp(10), dp(10), dp(10))
-                    background = roundedBg("#0D1526", 11, "#24334F")
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(8)
-                    }
-                }
-                val (pBg, pFg) = platformColors(room.hostPlatform)
-                row.addView(TextView(this).apply {
-                    text = FormatUtil.platformDisplayName(room.hostPlatform)
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor(pFg))
-                    background = roundedBg(pBg, 7)
-                    setPadding(dp(8), dp(3), dp(8), dp(3))
-                })
-                val infoCol = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = dp(10)
-                        marginEnd = dp(8)
-                    }
-                }
-                infoCol.addView(TextView(this).apply {
-                    text = room.roomName
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#F8FAFC"))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                infoCol.addView(TextView(this).apply {
-                    text = "${room.memberCount} 台设备 · ${if (room.isLanDirect) "局域网直连" else "网络发现"}"
-                    textSize = 11f
-                    setTextColor(Color.parseColor("#94A3B8"))
-                })
-                row.addView(infoCol)
-                row.addView(Button(this).apply {
-                    text = "加入"
-                    textSize = 13f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    background = roundedBg("#3B82F6", 9)
-                    setPadding(dp(14), dp(6), dp(14), dp(6))
-                    setOnClickListener { SyncEngine.joinRoom(room) }
-                })
-                availableRoomsContainer.addView(row)
-            }
-        }
-
-        val peers = SyncEngine.getRoomPeersSnapshot()
-        deviceCountText.text = "共 ${1 + peers.size} 台设备在线"
+        val peers = SyncEngine.getNearbyPeersSnapshot()
+        deviceCountText.text = if (peers.isNotEmpty()) "已发现 ${peers.size} 台附近设备" else "本机 + 0 台附近设备"
 
         val desired = ArrayList<CardData>()
         desired.add(CardData(SyncEngine.deviceId, SyncEngine.deviceName, "android", "本机", SyncEngine.localPlayer))
         for (p in peers) {
-            desired.add(CardData(p.deviceId, p.deviceName, p.platform, p.connectionMode, p.player))
+            desired.add(CardData(p.deviceId, p.alias, p.platform, p.ip.ifBlank { "局域网" }, p.player))
         }
 
         val desiredIds = desired.map { it.id }.toSet()
@@ -459,7 +390,7 @@ class MainActivity : Activity() {
         val id: String,
         val name: String,
         val platform: String,
-        val connMode: String,
+        val subTag: String,
         val player: PlayerState
     )
 
@@ -467,7 +398,7 @@ class MainActivity : Activity() {
         val root: LinearLayout
         private val platformBadge: TextView
         private val nameText: TextView
-        private val connBadge: TextView
+        private val subTagBadge: TextView
         private val appBadge: TextView
         private val trackText: TextView
         private val seekBar: SeekBar
@@ -511,8 +442,9 @@ class MainActivity : Activity() {
                     marginEnd = dp(6)
                 }
             }
-            connBadge = TextView(this@MainActivity).apply {
+            subTagBadge = TextView(this@MainActivity).apply {
                 textSize = 10f
+                typeface = Typeface.MONOSPACE
                 setPadding(dp(6), dp(2), dp(6), dp(2))
             }
             appBadge = TextView(this@MainActivity).apply {
@@ -527,7 +459,7 @@ class MainActivity : Activity() {
             }
             topRow.addView(platformBadge)
             topRow.addView(nameText)
-            topRow.addView(connBadge)
+            topRow.addView(subTagBadge)
             topRow.addView(appBadge)
             root.addView(topRow)
 
@@ -541,7 +473,6 @@ class MainActivity : Activity() {
             }
             root.addView(trackText)
 
-            // Control 1: Progress Bar (seek + play on release)
             seekBar = SeekBar(this@MainActivity).apply {
                 max = 300
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -551,8 +482,7 @@ class MainActivity : Activity() {
                     override fun onStartTrackingTouch(sb: SeekBar?) { isDragging = true }
                     override fun onStopTrackingTouch(sb: SeekBar?) {
                         isDragging = false
-                        val sec = (sb?.progress ?: 0).toDouble()
-                        SyncEngine.sendCommand(targetId, "seek", sec)
+                        SyncEngine.sendCommand(targetId, "seek", (sb?.progress ?: 0).toDouble())
                     }
                 })
             }
@@ -579,7 +509,6 @@ class MainActivity : Activity() {
             timeRow.addView(durText)
             root.addView(timeRow)
 
-            // Controls 2, 3, 4: Previous, Play/Pause, Next (ONLY these 4 controls total!)
             val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
             val prevBtn = Button(this@MainActivity).apply {
                 text = "⏮ 上一章"
@@ -620,10 +549,10 @@ class MainActivity : Activity() {
             platformBadge.setTextColor(Color.parseColor(fg))
 
             nameText.text = item.name
-            connBadge.text = item.connMode
-            val isLan = item.connMode == "局域网直连"
-            connBadge.background = roundedBg(if (isLan) "#143C33" else "#222E44", 6)
-            connBadge.setTextColor(Color.parseColor(if (isLan) "#34D399" else "#94A3B8"))
+            subTagBadge.text = item.subTag
+            val isSelf = item.subTag == "本机"
+            subTagBadge.background = roundedBg(if (isSelf) "#222E44" else "#143C33", 6)
+            subTagBadge.setTextColor(Color.parseColor(if (isSelf) "#94A3B8" else "#34D399"))
 
             if (item.player.appName.isNotBlank()) {
                 appBadge.text = item.player.appName

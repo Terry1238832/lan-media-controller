@@ -3,49 +3,51 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LanMediaController.Models;
 
 namespace LanMediaController.Services;
 
+/// <summary>
+/// LocalSend-style pure LAN discovery & direct HTTP media control engine:
+/// 1. UDP Multicast (224.0.0.167:53318) + Subnet Broadcast announcements
+/// 2. Fast parallel HTTP /24 subnet scan (POST /api/lmc/v1/register)
+/// 3. Direct bidirectional HTTP sync with pending-command piggybacking (even across one-way firewalls)
+/// </summary>
 public sealed class SyncEngine : IDisposable
 {
-    public const int UdpPort = 41234;
-    public const string MulticastGroup = "239.255.42.99";
-    public const string RelayBase = "https://ntfy.sh";
+    public const int DefaultPort = 53318;
+    public const string MulticastGroup = "224.0.0.167";
 
     private readonly WindowsMediaController _media = new();
-    private readonly HttpClient _httpClient;
-    private readonly HttpClient _sseClient;
+    private readonly HttpClient _scanClient;
+    private readonly HttpClient _syncClient;
     private readonly object _stateLock = new();
 
-    private readonly Dictionary<string, DeviceRecord> _allPeersById = new();
+    private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
+    private readonly Dictionary<string, List<CommandPacket>> _pendingOutgoingCmds = new();
     private readonly ConcurrentDictionary<string, byte> _executedCmdIds = new();
     private readonly long _startupMs = ProtocolJson.NowMillis();
 
     private UdpClient? _udpClient;
     private TcpListener? _tcpListener;
     private readonly CancellationTokenSource _cts = new();
-    private CancellationTokenSource? _relayCts;
     private System.Threading.Timer? _heartbeatTimer;
-    private int _heartbeatTick;
+    private int _tickCount;
+    private int _scanningFlag;
 
     private string _localIp = "";
     private string _localSubnet = "";
     private string _interfaceLabel = "";
     private string _resolvedRealSsid = "";
     private List<string> _broadcastAddresses = new() { "255.255.255.255" };
-    private int _httpPort = 41235;
-    private string _homeRelayTopic = "";
+    private int _httpPort = DefaultPort;
 
     public string DeviceId { get; private set; } = "";
     public string DeviceName { get; private set; } = "";
-    public string CurrentRoomId { get; private set; } = "";
-    public string CurrentRoomName { get; private set; } = "";
-    public bool IsHostingOwnRoom => CurrentRoomId == DeviceId;
     public string DisplayedLanName { get; private set; } = "正在检测局域网...";
+    public bool IsScanning => Volatile.Read(ref _scanningFlag) == 1;
     public PlayerState LocalPlayer { get; private set; } = new();
 
     public event Action? StateUpdated;
@@ -55,100 +57,22 @@ public sealed class SyncEngine : IDisposable
 
     public SyncEngine()
     {
-        _httpClient = new HttpClient(CreateHappyEyeballsHandler()) { Timeout = TimeSpan.FromSeconds(8) };
-        _sseClient = new HttpClient(CreateHappyEyeballsHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        var scanHandler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromMilliseconds(450),
+            PooledConnectionLifetime = TimeSpan.FromSeconds(15),
+            MaxConnectionsPerServer = 4
+        };
+        _scanClient = new HttpClient(scanHandler) { Timeout = TimeSpan.FromMilliseconds(850) };
+
+        var syncHandler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromMilliseconds(1200),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        };
+        _syncClient = new HttpClient(syncHandler) { Timeout = TimeSpan.FromSeconds(2.5) };
 
         LoadOrCreateConfig();
-        // Default on launch: immediately host our own room named "<DeviceName>的房间"
-        CurrentRoomId = DeviceId;
-        CurrentRoomName = $"{DeviceName}的房间";
-    }
-
-    /// <summary>
-    /// RFC 8305 Happy Eyeballs: races IPv6 and IPv4 connections so dead IPv4 routes
-    /// (e.g. unreachable ntfy.sh IPv4 while IPv6 connects in 100ms) never stall HttpClient.
-    /// </summary>
-    private static SocketsHttpHandler CreateHappyEyeballsHandler()
-    {
-        return new SocketsHttpHandler
-        {
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectCallback = async (context, ct) =>
-            {
-                var host = context.DnsEndPoint.Host;
-                var port = context.DnsEndPoint.Port;
-
-                if (IPAddress.TryParse(host, out var directIp))
-                {
-                    var s = new Socket(directIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                    try
-                    {
-                        await s.ConnectAsync(new IPEndPoint(directIp, port), ct);
-                        return new NetworkStream(s, ownsSocket: true);
-                    }
-                    catch
-                    {
-                        s.Dispose();
-                        throw;
-                    }
-                }
-
-                var addresses = await Dns.GetHostAddressesAsync(host, ct);
-                if (addresses.Length == 0)
-                    throw new SocketException((int)SocketError.HostNotFound);
-
-                // Interleave IPv6 and IPv4 addresses and race them in parallel
-                var v6 = addresses.Where(a => a.AddressFamily == AddressFamily.InterNetworkV6).ToList();
-                var v4 = addresses.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
-                var ordered = new List<IPAddress>();
-                int max = Math.Max(v6.Count, v4.Count);
-                for (int i = 0; i < max; i++)
-                {
-                    if (i < v6.Count) ordered.Add(v6[i]);
-                    if (i < v4.Count) ordered.Add(v4[i]);
-                }
-
-                using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var tasks = ordered.Select(async addr =>
-                {
-                    var sock = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                    try
-                    {
-                        await sock.ConnectAsync(new IPEndPoint(addr, port), raceCts.Token);
-                        return sock;
-                    }
-                    catch
-                    {
-                        sock.Dispose();
-                        throw;
-                    }
-                }).ToList();
-
-                Exception? lastEx = null;
-                while (tasks.Count > 0)
-                {
-                    var finished = await Task.WhenAny(tasks);
-                    tasks.Remove(finished);
-                    if (finished.IsCompletedSuccessfully)
-                    {
-                        var winner = finished.Result;
-                        raceCts.Cancel();
-                        // Dispose any late-winning sockets cleanly
-                        foreach (var remaining in tasks)
-                        {
-                            _ = remaining.ContinueWith(t =>
-                            {
-                                if (t.IsCompletedSuccessfully) t.Result.Dispose();
-                            }, TaskScheduler.Default);
-                        }
-                        return new NetworkStream(winner, ownsSocket: true);
-                    }
-                    lastEx = finished.Exception?.GetBaseException();
-                }
-
-                throw lastEx ?? new SocketException((int)SocketError.NetworkUnreachable);
-            }
-        };
     }
 
     private void LoadOrCreateConfig()
@@ -192,95 +116,39 @@ public sealed class SyncEngine : IDisposable
         RefreshNetworkInfo();
         StartUdp();
         StartTcpHttpServer();
-        _ = ResolveHomeRelayAndConnectAsync();
 
         _media.StateChanged += state =>
         {
             lock (_stateLock) { LocalPlayer = state; }
             NotifyUpdated();
-            BroadcastPresence(includeRelay: true);
+            _ = SyncAllKnownPeersAsync();
         };
         await _media.StartAsync();
 
-        _heartbeatTimer = new System.Threading.Timer(_ => OnHeartbeat(), null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(1500));
+        // Immediate LocalSend-style discovery on startup
+        SendUdpAnnouncement(announce: true);
+        _ = ScanNearbyDevicesAsync();
+
+        _heartbeatTimer = new System.Threading.Timer(_ => OnHeartbeat(), null, TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(1500));
     }
 
     public void SaveDeviceName(string name)
     {
         var trimmed = (name ?? "").Trim();
         if (string.IsNullOrEmpty(trimmed)) return;
-        lock (_stateLock)
-        {
-            DeviceName = trimmed;
-            if (CurrentRoomId == DeviceId)
-                CurrentRoomName = $"{trimmed}的房间";
-        }
+        lock (_stateLock) { DeviceName = trimmed; }
         SaveConfig();
         NotifyUpdated();
-        BroadcastPresence(includeRelay: true);
+        SendUdpAnnouncement(announce: false);
+        _ = SyncAllKnownPeersAsync();
     }
 
-    public void JoinRoom(AvailableRoom room)
-    {
-        if (string.IsNullOrEmpty(room.RoomId) || room.RoomId == CurrentRoomId) return;
-        var oldRoom = CurrentRoomId;
-        if (!string.IsNullOrEmpty(oldRoom))
-            SendLeave(oldRoom);
-
-        lock (_stateLock)
-        {
-            CurrentRoomId = room.RoomId;
-            CurrentRoomName = room.RoomName;
-        }
-        NotifyUpdated();
-        BroadcastPresence(includeRelay: true);
-    }
-
-    public void ReturnToOwnRoom()
-    {
-        if (CurrentRoomId == DeviceId) return;
-        var oldRoom = CurrentRoomId;
-        SendLeave(oldRoom);
-        lock (_stateLock)
-        {
-            CurrentRoomId = DeviceId;
-            CurrentRoomName = $"{DeviceName}的房间";
-        }
-        NotifyUpdated();
-        BroadcastPresence(includeRelay: true);
-    }
-
-    public List<DeviceRecord> GetRoomPeersSnapshot()
+    public List<DeviceRecord> GetNearbyPeersSnapshot()
     {
         lock (_stateLock)
         {
-            return _allPeersById.Values
-                .Where(p => p.RoomId == CurrentRoomId)
-                .OrderBy(p => p.DeviceName, StringComparer.CurrentCultureIgnoreCase)
-                .ToList();
-        }
-    }
-
-    public List<AvailableRoom> GetAvailableRoomsSnapshot()
-    {
-        lock (_stateLock)
-        {
-            return _allPeersById.Values
-                .Where(p => p.RoomId != CurrentRoomId)
-                .GroupBy(p => p.RoomId)
-                .Select(g =>
-                {
-                    var host = g.FirstOrDefault(p => p.DeviceId == g.Key) ?? g.First();
-                    return new AvailableRoom
-                    {
-                        RoomId = g.Key,
-                        RoomName = string.IsNullOrWhiteSpace(host.RoomName) ? $"{host.DeviceName}的房间" : host.RoomName,
-                        HostPlatform = host.Platform,
-                        MemberCount = g.Count(),
-                        IsLanDirect = g.Any(p => p.ConnectionMode == "局域网直连")
-                    };
-                })
-                .OrderBy(r => r.RoomName, StringComparer.CurrentCultureIgnoreCase)
+            return _nearbyPeers.Values
+                .OrderBy(p => p.Alias, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
         }
     }
@@ -290,6 +158,56 @@ public sealed class SyncEngine : IDisposable
         lock (_stateLock) { return LocalPlayer.Clone(); }
     }
 
+    /// <summary>
+    /// LocalSend-style discovery sweep: UDP multicast + broadcast + fast parallel HTTP /24 subnet scan.
+    /// </summary>
+    public async Task ScanNearbyDevicesAsync()
+    {
+        if (Interlocked.Exchange(ref _scanningFlag, 1) == 1) return;
+        NotifyUpdated();
+        try
+        {
+            RefreshNetworkInfo();
+            SendUdpAnnouncement(announce: true);
+
+            if (!string.IsNullOrEmpty(_localSubnet))
+            {
+                var selfIp = _localIp;
+                var subnet = _localSubnet;
+                var payloadJson = JsonSerializer.Serialize(BuildSelfAnnouncement(announce: false, forPeerId: null), ProtocolJson.Options);
+
+                using var sem = new SemaphoreSlim(48, 48);
+                var tasks = new List<Task>(254);
+                for (int i = 1; i <= 254; i++)
+                {
+                    var targetIp = $"{subnet}.{i}";
+                    if (targetIp == selfIp) continue;
+                    tasks.Add(ProbeHostAsync(targetIp, DefaultPort, payloadJson, sem, _cts.Token));
+                }
+                await Task.WhenAll(tasks);
+            }
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _scanningFlag, 0);
+            NotifyUpdated();
+        }
+    }
+
+    public async Task<bool> ConnectManualIpAsync(string rawIp)
+    {
+        var ip = (rawIp ?? "").Trim();
+        if (!IPAddress.TryParse(ip, out _)) return false;
+        var payloadJson = JsonSerializer.Serialize(BuildSelfAnnouncement(announce: false, forPeerId: null), ProtocolJson.Options);
+        for (int port = DefaultPort; port <= DefaultPort + 4; port++)
+        {
+            if (await RegisterWithPeerAsync(ip, port, payloadJson, useFastClient: false, _cts.Token))
+                return true;
+        }
+        return false;
+    }
+
     public void SendCommand(string targetDeviceId, string action, double position = 0)
     {
         if (targetDeviceId == DeviceId)
@@ -297,14 +215,13 @@ public sealed class SyncEngine : IDisposable
             lock (_stateLock) { ApplyOptimistic(LocalPlayer, action, position); }
             NotifyUpdated();
             _ = _media.ExecuteCommandAsync(action, position);
-            BroadcastPresence(includeRelay: true);
+            _ = SyncAllKnownPeersAsync();
             return;
         }
 
         var cmd = new CommandPacket
         {
             CmdId = "cmd-" + Guid.NewGuid().ToString("N")[..8],
-            RoomId = CurrentRoomId,
             TargetDeviceId = targetDeviceId,
             Action = action,
             Position = position,
@@ -313,34 +230,156 @@ public sealed class SyncEngine : IDisposable
         _executedCmdIds.TryAdd(cmd.CmdId, 1);
 
         string peerIp = "";
-        int peerPort = 0;
+        int peerPort = DefaultPort;
         lock (_stateLock)
         {
-            if (_allPeersById.TryGetValue(targetDeviceId, out var peer))
+            if (_nearbyPeers.TryGetValue(targetDeviceId, out var peer))
             {
                 ApplyOptimistic(peer.Player, action, position);
                 peerIp = peer.Ip;
-                peerPort = peer.HttpPort;
+                peerPort = peer.Port > 0 ? peer.Port : DefaultPort;
             }
         }
         NotifyUpdated();
 
-        if (!string.IsNullOrEmpty(peerIp) && peerPort > 0)
+        if (!string.IsNullOrEmpty(peerIp))
         {
-            _ = SendHttpCommandAsync(cmd, peerIp, peerPort);
-            SendUdpPacket(cmd, peerIp);
+            _ = SendCommandDirectOrQueueAsync(cmd, peerIp, peerPort);
         }
+    }
 
-        if (!string.IsNullOrEmpty(_homeRelayTopic))
-            _ = PublishToHomeRelayAsync(cmd);
+    private async Task SendCommandDirectOrQueueAsync(CommandPacket cmd, string ip, int port)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(cmd, ProtocolJson.Options);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var resp = await _syncClient.PostAsync($"http://{ip}:{port}/api/lmc/v1/command", content, _cts.Token);
+            if (resp.IsSuccessStatusCode)
+            {
+                var respBody = await resp.Content.ReadAsStringAsync(_cts.Token);
+                if (!string.IsNullOrWhiteSpace(respBody))
+                    IngestAnnouncementJson(respBody, ip, replyIfAnnounce: false);
+                return;
+            }
+        }
+        catch { }
+
+        // One-way firewall fallback: queue command so peer receives it in the next register HTTP 200 response
+        lock (_stateLock)
+        {
+            if (!_pendingOutgoingCmds.TryGetValue(cmd.TargetDeviceId, out var list))
+            {
+                list = new List<CommandPacket>();
+                _pendingOutgoingCmds[cmd.TargetDeviceId] = list;
+            }
+            list.Add(cmd);
+        }
     }
 
     private void OnHeartbeat()
     {
-        _heartbeatTick++;
-        if (_heartbeatTick % 10 == 0) RefreshNetworkInfo();
+        _tickCount++;
+        if (_tickCount % 12 == 0) RefreshNetworkInfo();
         PruneStalePeers();
-        BroadcastPresence(includeRelay: _heartbeatTick % 5 == 0);
+
+        // Direct HTTP live state exchange with every discovered nearby device (every 1.5s)
+        _ = SyncAllKnownPeersAsync();
+
+        // Gentle multicast keep-alive every 4.5s
+        if (_tickCount % 3 == 0)
+            SendUdpAnnouncement(announce: false);
+
+        // Background /24 refresh every ~24s to discover newly opened devices automatically
+        if (_tickCount % 16 == 0)
+            _ = ScanNearbyDevicesAsync();
+    }
+
+    private async Task SyncAllKnownPeersAsync()
+    {
+        List<(string id, string ip, int port)> peers;
+        lock (_stateLock)
+        {
+            peers = _nearbyPeers.Values
+                .Where(p => !string.IsNullOrEmpty(p.Ip))
+                .Select(p => (p.DeviceId, p.Ip, p.Port > 0 ? p.Port : DefaultPort))
+                .ToList();
+        }
+        if (peers.Count == 0) return;
+
+        var tasks = peers.Select(p =>
+        {
+            var pkt = BuildSelfAnnouncement(announce: false, forPeerId: p.id);
+            var json = JsonSerializer.Serialize(pkt, ProtocolJson.Options);
+            return RegisterWithPeerAsync(p.ip, p.port, json, useFastClient: false, _cts.Token);
+        });
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task ProbeHostAsync(string ip, int port, string payloadJson, SemaphoreSlim sem, CancellationToken ct)
+    {
+        await sem.WaitAsync(ct);
+        try
+        {
+            await RegisterWithPeerAsync(ip, port, payloadJson, useFastClient: true, ct);
+        }
+        catch { }
+        finally
+        {
+            sem.Release();
+        }
+    }
+
+    private async Task<bool> RegisterWithPeerAsync(string ip, int port, string payloadJson, bool useFastClient, CancellationToken ct)
+    {
+        try
+        {
+            var client = useFastClient ? _scanClient : _syncClient;
+            using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+            using var resp = await client.PostAsync($"http://{ip}:{port}/api/lmc/v1/register", content, ct);
+            if (!resp.IsSuccessStatusCode) return false;
+            var respBody = await resp.Content.ReadAsStringAsync(ct);
+            if (!string.IsNullOrWhiteSpace(respBody))
+                IngestAnnouncementJson(respBody, ip, replyIfAnnounce: false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private DeviceAnnouncement BuildSelfAnnouncement(bool announce, string? forPeerId)
+    {
+        PlayerState playerSnap;
+        string alias;
+        List<CommandPacket>? pending = null;
+        lock (_stateLock)
+        {
+            playerSnap = LocalPlayer.Clone();
+            alias = DeviceName;
+            if (!string.IsNullOrEmpty(forPeerId) && _pendingOutgoingCmds.TryGetValue(forPeerId, out var queued) && queued.Count > 0)
+            {
+                pending = new List<CommandPacket>(queued);
+                queued.Clear();
+            }
+        }
+
+        return new DeviceAnnouncement
+        {
+            V = 3,
+            Announce = announce,
+            DeviceId = DeviceId,
+            Alias = alias,
+            Platform = "windows",
+            LanName = _resolvedRealSsid,
+            Ip = _localIp,
+            Subnet = _localSubnet,
+            Port = _httpPort,
+            Ts = ProtocolJson.NowMillis(),
+            Player = playerSnap,
+            PendingCommands = pending
+        };
     }
 
     private void RefreshNetworkInfo()
@@ -407,107 +446,7 @@ public sealed class SyncEngine : IDisposable
         }
     }
 
-    // ==================== Home NAT Discovery Channel ====================
-
-    private async Task ResolveHomeRelayAndConnectAsync()
-    {
-        var endpoints = new[] { "https://api4.ipify.org", "https://ipv4.icanhazip.com" };
-        string publicIp = "";
-        foreach (var ep in endpoints)
-        {
-            try
-            {
-                var str = (await _httpClient.GetStringAsync(ep, _cts.Token)).Trim();
-                if (str.Split('.').Length == 4)
-                {
-                    publicIp = str;
-                    break;
-                }
-            }
-            catch { }
-        }
-        if (string.IsNullOrEmpty(publicIp)) return;
-
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"lmc-v2-home:{publicIp}"));
-        var hex = Convert.ToHexString(hash).ToLowerInvariant()[..16];
-        _homeRelayTopic = $"lmc_v2_home_{hex}";
-
-        StartRelaySubscription(_homeRelayTopic);
-        BroadcastPresence(includeRelay: true);
-    }
-
-    private void StartRelaySubscription(string topic)
-    {
-        StopRelaySubscription();
-        _relayCts = new CancellationTokenSource();
-        var ct = _relayCts.Token;
-        _ = Task.Run(() => RelayLoopAsync(topic, ct), ct);
-    }
-
-    private void StopRelaySubscription()
-    {
-        try { _relayCts?.Cancel(); } catch { }
-        _relayCts?.Dispose();
-        _relayCts = null;
-    }
-
-    private async Task RelayLoopAsync(string topic, CancellationToken ct)
-    {
-        var url = $"{RelayBase}/{topic}/sse?since=1m";
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                using var resp = await _sseClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                using var stream = await resp.Content.ReadAsStreamAsync(ct);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-
-                while (!ct.IsCancellationRequested)
-                {
-                    var line = await reader.ReadLineAsync(ct);
-                    if (line == null) break;
-                    if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-                    var raw = line[5..].Trim();
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(raw);
-                        if (doc.RootElement.TryGetProperty("event", out var ev) && ev.GetString() == "message"
-                            && doc.RootElement.TryGetProperty("message", out var msg))
-                        {
-                            var inner = msg.GetString();
-                            if (!string.IsNullOrEmpty(inner))
-                                HandleIncomingJson(inner, "网络同步", "");
-                        }
-                    }
-                    catch { }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch
-            {
-                try { await Task.Delay(2000, ct); } catch { break; }
-            }
-        }
-    }
-
-    private async Task PublishToHomeRelayAsync<T>(T payload)
-    {
-        var topic = _homeRelayTopic;
-        if (string.IsNullOrEmpty(topic)) return;
-        try
-        {
-            var json = JsonSerializer.Serialize(payload, ProtocolJson.Options);
-            using var content = new StringContent(json, Encoding.UTF8, "text/plain");
-            await _httpClient.PostAsync($"{RelayBase}/{topic}", content);
-        }
-        catch { }
-    }
-
-    // ==================== UDP Discovery & Presence (41234) ====================
+    // ==================== UDP Multicast (224.0.0.167:53318) & Broadcast ====================
 
     private void StartUdp()
     {
@@ -515,7 +454,7 @@ public sealed class SyncEngine : IDisposable
         {
             var udp = new UdpClient();
             udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            udp.Client.Bind(new IPEndPoint(IPAddress.Any, UdpPort));
+            udp.Client.Bind(new IPEndPoint(IPAddress.Any, DefaultPort));
             udp.EnableBroadcast = true;
             try { udp.JoinMulticastGroup(IPAddress.Parse(MulticastGroup)); } catch { }
 
@@ -536,112 +475,30 @@ public sealed class SyncEngine : IDisposable
             {
                 var res = await udp.ReceiveAsync(ct);
                 var json = Encoding.UTF8.GetString(res.Buffer);
-                HandleIncomingJson(json, "局域网直连", res.RemoteEndPoint.Address.ToString());
+                IngestAnnouncementJson(json, res.RemoteEndPoint.Address.ToString(), replyIfAnnounce: true);
             }
             catch (OperationCanceledException) { break; }
             catch { await Task.Delay(100, ct); }
         }
     }
 
-    private void BroadcastPresence(bool includeRelay)
-    {
-        PlayerState playerSnap;
-        string roomId;
-        string roomName;
-        string devName;
-        lock (_stateLock)
-        {
-            playerSnap = LocalPlayer.Clone();
-            roomId = CurrentRoomId;
-            roomName = CurrentRoomName;
-            devName = DeviceName;
-        }
-
-        var packet = new PresencePacket
-        {
-            DeviceId = DeviceId,
-            DeviceName = devName,
-            Platform = "windows",
-            RoomId = roomId,
-            RoomName = roomName,
-            LanName = _resolvedRealSsid,
-            Ip = _localIp,
-            Subnet = _localSubnet,
-            HttpPort = _httpPort,
-            Ts = ProtocolJson.NowMillis(),
-            Player = playerSnap
-        };
-
-        var targets = new HashSet<string>(_broadcastAddresses) { MulticastGroup, "255.255.255.255" };
-        List<(string ip, int port)> knownPeers;
-        lock (_stateLock)
-        {
-            knownPeers = _allPeersById.Values
-                .Where(p => !string.IsNullOrEmpty(p.Ip))
-                .Select(p => (p.Ip, p.HttpPort))
-                .Distinct()
-                .ToList();
-        }
-        foreach (var kp in knownPeers) targets.Add(kp.ip);
-
-        var json = JsonSerializer.Serialize(packet, ProtocolJson.Options);
-        var bytes = Encoding.UTF8.GetBytes(json);
-        foreach (var host in targets)
-            SendUdpBytes(bytes, host);
-
-        // Also push presence directly via TCP HTTP to known LAN peers (bypasses router broadcast drops!)
-        foreach (var (ip, port) in knownPeers)
-        {
-            if (port > 0)
-                _ = PostRawJsonAsync($"http://{ip}:{port}/api/presence", json);
-        }
-
-        if (includeRelay && !string.IsNullOrEmpty(_homeRelayTopic))
-            _ = PublishToHomeRelayAsync(packet);
-    }
-
-    private async Task PostRawJsonAsync(string url, string json)
-    {
-        try
-        {
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            await _httpClient.PostAsync(url, content);
-        }
-        catch { }
-    }
-
-    private void SendLeave(string roomId)
-    {
-        var packet = new LeavePacket
-        {
-            DeviceId = DeviceId,
-            RoomId = roomId,
-            Ts = ProtocolJson.NowMillis()
-        };
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(packet, ProtocolJson.Options));
-        var targets = new HashSet<string>(_broadcastAddresses) { MulticastGroup, "255.255.255.255" };
-        foreach (var host in targets)
-            SendUdpBytes(bytes, host);
-        _ = PublishToHomeRelayAsync(packet);
-    }
-
-    private void SendUdpPacket<T>(T payload, string host)
-    {
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, ProtocolJson.Options));
-        SendUdpBytes(bytes, host);
-    }
-
-    private void SendUdpBytes(byte[] bytes, string host)
+    private void SendUdpAnnouncement(bool announce)
     {
         if (_udpClient == null) return;
-        try { _udpClient.Send(bytes, bytes.Length, host, UdpPort); } catch { }
+        var pkt = BuildSelfAnnouncement(announce: announce, forPeerId: null);
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(pkt, ProtocolJson.Options));
+        var targets = new HashSet<string>(_broadcastAddresses) { MulticastGroup, "255.255.255.255" };
+        foreach (var host in targets)
+        {
+            try { _udpClient.Send(bytes, bytes.Length, host, DefaultPort); } catch { }
+        }
     }
 
-    // ==================== Raw TCP HTTP Control Server (No Admin UAC Needed!) ====================
+    // ==================== Raw TCP HTTP Server (53318..53322, Zero Admin UAC!) ====================
 
     private void StartTcpHttpServer()
     {
-        for (int port = 41235; port <= 41245; port++)
+        for (int port = DefaultPort; port <= DefaultPort + 4; port++)
         {
             try
             {
@@ -679,10 +536,11 @@ public sealed class SyncEngine : IDisposable
                 client.ReceiveTimeout = 2000;
                 client.SendTimeout = 2000;
                 using var stream = client.GetStream();
-                var buffer = new byte[16384];
+                var buffer = new byte[32768];
                 int totalRead = 0;
                 int contentLength = 0;
                 int headerEnd = -1;
+                string requestLine = "";
 
                 while (totalRead < buffer.Length)
                 {
@@ -698,7 +556,9 @@ public sealed class SyncEngine : IDisposable
                         {
                             var headerStr = textSoFar[..idx];
                             headerEnd = Encoding.UTF8.GetByteCount(headerStr) + 4;
-                            foreach (var line in headerStr.Split("\r\n"))
+                            var lines = headerStr.Split("\r\n");
+                            if (lines.Length > 0) requestLine = lines[0];
+                            foreach (var line in lines)
                             {
                                 if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                                     int.TryParse(line["Content-Length:".Length..].Trim(), out contentLength);
@@ -710,146 +570,136 @@ public sealed class SyncEngine : IDisposable
                         break;
                 }
 
-                if (headerEnd >= 0 && totalRead > headerEnd)
+                var remoteIp = ((IPEndPoint?)client.Client.RemoteEndPoint)?.Address.ToString() ?? "";
+                var body = (headerEnd >= 0 && totalRead > headerEnd)
+                    ? Encoding.UTF8.GetString(buffer, headerEnd, totalRead - headerEnd)
+                    : "";
+
+                string? callerId = null;
+                if (requestLine.Contains("/api/lmc/v1/command", StringComparison.OrdinalIgnoreCase))
                 {
-                    var body = Encoding.UTF8.GetString(buffer, headerEnd, totalRead - headerEnd);
-                    HandleIncomingJson(body, "局域网直连", ((IPEndPoint?)client.Client.RemoteEndPoint)?.Address.ToString() ?? "");
+                    if (!string.IsNullOrWhiteSpace(body))
+                        HandleIncomingCommandJson(body);
+                }
+                else if (requestLine.Contains("/api/lmc/v1/register", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.IsNullOrWhiteSpace(body))
+                        callerId = IngestAnnouncementJson(body, remoteIp, replyIfAnnounce: false);
                 }
 
-                var resp = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}");
-                await stream.WriteAsync(resp, ct);
+                var responseObj = BuildSelfAnnouncement(announce: false, forPeerId: callerId);
+                var respJson = JsonSerializer.Serialize(responseObj, ProtocolJson.Options);
+                var respBytes = Encoding.UTF8.GetBytes(respJson);
+                var header = Encoding.UTF8.GetBytes(
+                    $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {respBytes.Length}\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(header, ct);
+                await stream.WriteAsync(respBytes, ct);
             }
             catch { }
         }
     }
 
-    private async Task SendHttpCommandAsync(CommandPacket cmd, string ip, int port)
+    // ==================== Unified Ingestion ====================
+
+    private string? IngestAnnouncementJson(string json, string senderIp, bool replyIfAnnounce)
     {
         try
         {
-            var json = JsonSerializer.Serialize(cmd, ProtocolJson.Options);
-            using var content = new StringContent(json, Encoding.UTF8, "application/json");
-            await _httpClient.PostAsync($"http://{ip}:{port}/api/command", content);
+            var pkt = JsonSerializer.Deserialize<DeviceAnnouncement>(json, ProtocolJson.Options);
+            if (pkt == null || string.IsNullOrEmpty(pkt.DeviceId) || pkt.DeviceId == DeviceId) return null;
+
+            if (!WindowsNetworkInfo.IsValidSsid(_resolvedRealSsid)
+                && !string.IsNullOrEmpty(_localSubnet)
+                && pkt.Subnet == _localSubnet
+                && WindowsNetworkInfo.IsValidSsid(pkt.LanName))
+            {
+                _resolvedRealSsid = pkt.LanName.Trim();
+                UpdateDisplayedLanName();
+            }
+
+            if (pkt.PendingCommands != null)
+            {
+                foreach (var cmd in pkt.PendingCommands)
+                    ExecuteIncomingCommand(cmd);
+            }
+
+            var now = ProtocolJson.NowMillis();
+            var effIp = !string.IsNullOrEmpty(senderIp) && senderIp != "0.0.0.0" && senderIp != "127.0.0.1" ? senderIp : pkt.Ip;
+            var effPort = pkt.Port > 0 ? pkt.Port : DefaultPort;
+
+            bool isNew = false;
+            lock (_stateLock)
+            {
+                if (_nearbyPeers.TryGetValue(pkt.DeviceId, out var existing))
+                {
+                    if (pkt.Ts > 0 && pkt.Ts < existing.LastPacketTs) return pkt.DeviceId;
+                    existing.Alias = string.IsNullOrWhiteSpace(pkt.Alias) ? existing.Alias : pkt.Alias;
+                    existing.Platform = string.IsNullOrWhiteSpace(pkt.Platform) ? existing.Platform : pkt.Platform;
+                    existing.LanName = pkt.LanName;
+                    if (!string.IsNullOrEmpty(effIp)) existing.Ip = effIp;
+                    existing.Port = effPort;
+                    existing.Subnet = pkt.Subnet;
+                    existing.LastSeen = now;
+                    existing.LastPacketTs = pkt.Ts;
+                    existing.Player = pkt.Player ?? new PlayerState();
+                }
+                else
+                {
+                    isNew = true;
+                    _nearbyPeers[pkt.DeviceId] = new DeviceRecord
+                    {
+                        DeviceId = pkt.DeviceId,
+                        Alias = string.IsNullOrWhiteSpace(pkt.Alias) ? "设备" : pkt.Alias,
+                        Platform = string.IsNullOrWhiteSpace(pkt.Platform) ? "windows" : pkt.Platform,
+                        LanName = pkt.LanName,
+                        Ip = effIp,
+                        Subnet = pkt.Subnet,
+                        Port = effPort,
+                        LastSeen = now,
+                        LastPacketTs = pkt.Ts,
+                        Player = pkt.Player ?? new PlayerState()
+                    };
+                }
+            }
+
+            NotifyUpdated();
+
+            // LocalSend rule: when receiving UDP announce=true (or a brand new peer), immediately register back over direct HTTP!
+            if ((replyIfAnnounce && pkt.Announce || isNew) && !string.IsNullOrEmpty(effIp))
+            {
+                var replyJson = JsonSerializer.Serialize(BuildSelfAnnouncement(announce: false, forPeerId: pkt.DeviceId), ProtocolJson.Options);
+                _ = RegisterWithPeerAsync(effIp, effPort, replyJson, useFastClient: false, _cts.Token);
+            }
+
+            return pkt.DeviceId;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void HandleIncomingCommandJson(string json)
+    {
+        try
+        {
+            var cmd = JsonSerializer.Deserialize<CommandPacket>(json, ProtocolJson.Options);
+            if (cmd != null) ExecuteIncomingCommand(cmd);
         }
         catch { }
     }
 
-    // ==================== Unified Packet Processing ====================
-
-    private void HandleIncomingJson(string json, string sourceMode, string senderIp)
+    private void ExecuteIncomingCommand(CommandPacket cmd)
     {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("type", out var typeProp)) return;
-            var type = typeProp.GetString();
-            var now = ProtocolJson.NowMillis();
+        if (string.IsNullOrEmpty(cmd.CmdId)) return;
+        if (cmd.Ts < _startupMs - 5000) return;
+        if (!string.IsNullOrEmpty(cmd.TargetDeviceId) && cmd.TargetDeviceId != DeviceId) return;
+        if (!_executedCmdIds.TryAdd(cmd.CmdId, 1)) return;
 
-            if (type == "presence")
-            {
-                var pkt = JsonSerializer.Deserialize<PresencePacket>(json, ProtocolJson.Options);
-                if (pkt == null || string.IsNullOrEmpty(pkt.DeviceId) || pkt.DeviceId == DeviceId) return;
-
-                if (!WindowsNetworkInfo.IsValidSsid(_resolvedRealSsid)
-                    && !string.IsNullOrEmpty(_localSubnet)
-                    && pkt.Subnet == _localSubnet
-                    && WindowsNetworkInfo.IsValidSsid(pkt.LanName))
-                {
-                    _resolvedRealSsid = pkt.LanName.Trim();
-                    UpdateDisplayedLanName();
-                }
-
-                var effIp = !string.IsNullOrEmpty(senderIp) ? senderIp : pkt.Ip;
-                var roomId = string.IsNullOrEmpty(pkt.RoomId) ? pkt.DeviceId : pkt.RoomId;
-                var roomName = string.IsNullOrEmpty(pkt.RoomName) ? $"{pkt.DeviceName}的房间" : pkt.RoomName;
-
-                bool shouldReply = false;
-                bool changed = false;
-
-                lock (_stateLock)
-                {
-                    if (roomId == CurrentRoomId && pkt.DeviceId == roomId && !string.IsNullOrWhiteSpace(roomName))
-                        CurrentRoomName = roomName;
-
-                    if (_allPeersById.TryGetValue(pkt.DeviceId, out var existing))
-                    {
-                        if (pkt.Ts < existing.LastPacketTs) return;
-                        existing.DeviceName = pkt.DeviceName;
-                        existing.Platform = pkt.Platform;
-                        existing.RoomId = roomId;
-                        existing.RoomName = roomName;
-                        existing.LanName = pkt.LanName;
-                        if (!string.IsNullOrEmpty(effIp)) existing.Ip = effIp;
-                        if (pkt.HttpPort > 0) existing.HttpPort = pkt.HttpPort;
-                        existing.LastSeen = now;
-                        existing.LastPacketTs = pkt.Ts;
-                        if (sourceMode == "局域网直连") existing.ConnectionMode = "局域网直连";
-                        existing.Player = pkt.Player ?? new PlayerState();
-                        changed = true;
-                    }
-                    else
-                    {
-                        _allPeersById[pkt.DeviceId] = new DeviceRecord
-                        {
-                            DeviceId = pkt.DeviceId,
-                            DeviceName = pkt.DeviceName,
-                            Platform = pkt.Platform,
-                            RoomId = roomId,
-                            RoomName = roomName,
-                            LanName = pkt.LanName,
-                            Ip = effIp,
-                            Subnet = pkt.Subnet,
-                            HttpPort = pkt.HttpPort,
-                            LastSeen = now,
-                            LastPacketTs = pkt.Ts,
-                            ConnectionMode = sourceMode,
-                            Player = pkt.Player ?? new PlayerState()
-                        };
-                        shouldReply = true;
-                        changed = true;
-                    }
-                }
-
-                if (changed) NotifyUpdated();
-                if (shouldReply) BroadcastPresence(includeRelay: true);
-            }
-            else if (type == "leave")
-            {
-                var pkt = JsonSerializer.Deserialize<LeavePacket>(json, ProtocolJson.Options);
-                if (pkt == null || string.IsNullOrEmpty(pkt.DeviceId) || pkt.DeviceId == DeviceId) return;
-                bool changed = false;
-                lock (_stateLock)
-                {
-                    if (_allPeersById.TryGetValue(pkt.DeviceId, out var existing)
-                        && pkt.Ts >= existing.LastPacketTs
-                        && existing.RoomId == pkt.RoomId)
-                    {
-                        existing.RoomId = existing.DeviceId;
-                        existing.RoomName = $"{existing.DeviceName}的房间";
-                        existing.LastPacketTs = pkt.Ts;
-                        changed = true;
-                    }
-                }
-                if (changed) NotifyUpdated();
-            }
-            else if (type == "command")
-            {
-                var cmd = JsonSerializer.Deserialize<CommandPacket>(json, ProtocolJson.Options);
-                if (cmd == null || string.IsNullOrEmpty(cmd.CmdId)) return;
-                if (cmd.Ts < _startupMs - 5000) return;
-                if (cmd.RoomId != CurrentRoomId) return;
-                if (!_executedCmdIds.TryAdd(cmd.CmdId, 1)) return;
-
-                if (cmd.TargetDeviceId == DeviceId)
-                {
-                    lock (_stateLock) { ApplyOptimistic(LocalPlayer, cmd.Action, cmd.Position); }
-                    NotifyUpdated();
-                    _ = _media.ExecuteCommandAsync(cmd.Action, cmd.Position);
-                    BroadcastPresence(includeRelay: true);
-                }
-            }
-        }
-        catch { }
+        lock (_stateLock) { ApplyOptimistic(LocalPlayer, cmd.Action, cmd.Position); }
+        NotifyUpdated();
+        _ = _media.ExecuteCommandAsync(cmd.Action, cmd.Position);
+        _ = SyncAllKnownPeersAsync();
     }
 
     private void PruneStalePeers()
@@ -858,8 +708,8 @@ public sealed class SyncEngine : IDisposable
         bool changed = false;
         lock (_stateLock)
         {
-            var stale = _allPeersById.Where(kv => now - kv.Value.LastSeen > 25000).Select(kv => kv.Key).ToList();
-            foreach (var id in stale) { _allPeersById.Remove(id); changed = true; }
+            var stale = _nearbyPeers.Where(kv => now - kv.Value.LastSeen > 20000).Select(kv => kv.Key).ToList();
+            foreach (var id in stale) { _nearbyPeers.Remove(id); changed = true; }
         }
         if (changed) NotifyUpdated();
     }
@@ -869,12 +719,11 @@ public sealed class SyncEngine : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
-        StopRelaySubscription();
         _heartbeatTimer?.Dispose();
         _media.Dispose();
         try { _udpClient?.Close(); } catch { }
         try { _tcpListener?.Stop(); } catch { }
-        _httpClient.Dispose();
-        _sseClient.Dispose();
+        _scanClient.Dispose();
+        _syncClient.Dispose();
     }
 }

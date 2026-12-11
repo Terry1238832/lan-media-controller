@@ -2,6 +2,7 @@ package com.local.lanmediacontroller
 
 import android.content.Context
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -13,36 +14,40 @@ import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.ServerSocket
 import java.net.URL
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
+/**
+ * LocalSend-style pure LAN discovery & direct HTTP media control engine for Android.
+ */
 object SyncEngine {
-    const val UDP_PORT = 41234
-    const val MULTICAST_GROUP = "239.255.42.99"
-    const val RELAY_BASE = "https://ntfy.sh"
+    const val DEFAULT_PORT = 53318
+    const val MULTICAST_GROUP = "224.0.0.167"
 
-    private const val PREFS = "lmc_v2_prefs"
+    private const val PREFS = "lmc_v3_prefs"
 
     private val lock = Any()
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val scanPool = Executors.newFixedThreadPool(36)
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
 
-    private val allPeersById = HashMap<String, DeviceRecord>()
+    private val nearbyPeers = HashMap<String, DeviceRecord>()
+    private val pendingOutgoingCmds = HashMap<String, MutableList<CommandPacket>>()
     private val executedCmdIds = ConcurrentHashMap.newKeySet<String>()
     private val listeners = ConcurrentHashMap.newKeySet<() -> Unit>()
+    private val scanningFlag = AtomicBoolean(false)
     private val startupMs = System.currentTimeMillis()
 
     @Volatile private var started = false
     @Volatile private var appContext: Context? = null
     @Volatile private var udpSocket: MulticastSocket? = null
     @Volatile private var httpServer: ServerSocket? = null
-    @Volatile private var relayThread: Thread? = null
-    @Volatile private var homeRelayTopic: String = ""
     @Volatile private var heartbeatFuture: ScheduledFuture<*>? = null
     @Volatile private var tickCount = 0
 
@@ -50,23 +55,19 @@ object SyncEngine {
         private set
     @Volatile var deviceName: String = ""
         private set
-    @Volatile var currentRoomId: String = ""
-        private set
-    @Volatile var currentRoomName: String = ""
-        private set
     @Volatile var displayedLanName: String = "正在检测局域网..."
         private set
     @Volatile var localPlayer: PlayerState = PlayerState()
         private set
 
-    val isHostingOwnRoom: Boolean
-        get() = currentRoomId == deviceId
+    val isScanning: Boolean
+        get() = scanningFlag.get()
 
     @Volatile private var localIp: String = ""
     @Volatile private var localSubnet: String = ""
     @Volatile private var resolvedRealSsid: String = ""
     @Volatile private var broadcastAddresses: List<String> = listOf("255.255.255.255")
-    @Volatile private var httpPort: Int = 41235
+    @Volatile private var httpPort: Int = DEFAULT_PORT
 
     fun addListener(cb: () -> Unit) { listeners.add(cb) }
     fun removeListener(cb: () -> Unit) { listeners.remove(cb) }
@@ -75,6 +76,17 @@ object SyncEngine {
         for (cb in listeners) {
             try { cb() } catch (_: Exception) {}
         }
+    }
+
+    fun isAutoStartEnabled(context: Context): Boolean {
+        return context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("auto_start", false)
+    }
+
+    fun setAutoStartEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("auto_start", enabled).apply()
+        notifyUpdated()
     }
 
     fun start(context: Context) {
@@ -96,93 +108,100 @@ object SyncEngine {
             prefs.edit().putString("device_name", model).apply()
             model
         }
-        // Default on launch: immediately host our own room named "<deviceName>的房间"
-        currentRoomId = deviceId
-        currentRoomName = "${deviceName}的房间"
 
         refreshNetworkInfo()
         startUdp()
         startHttpServer()
-        resolveHomeRelayAndConnect()
 
         AndroidMediaController.init(context.applicationContext) { state ->
             localPlayer = state
             notifyUpdated()
-            ioExecutor.execute { broadcastPresence(includeRelay = true) }
+            ioExecutor.execute { syncAllKnownPeers() }
+        }
+
+        ioExecutor.execute {
+            sendUdpAnnouncement(announce = true)
+            scanNearbyDevices()
         }
 
         heartbeatFuture = scheduler.scheduleAtFixedRate({
             try {
                 tickCount++
-                if (tickCount % 10 == 0) refreshNetworkInfo()
+                if (tickCount % 12 == 0) refreshNetworkInfo()
                 AndroidMediaController.refreshState()
                 pruneStalePeers()
-                broadcastPresence(includeRelay = tickCount % 5 == 0)
+                syncAllKnownPeers()
+                if (tickCount % 3 == 0) sendUdpAnnouncement(announce = false)
+                if (tickCount % 16 == 0) scanNearbyDevices()
             } catch (_: Exception) {}
-        }, 400, 1500, TimeUnit.MILLISECONDS)
+        }, 1500, 1500, TimeUnit.MILLISECONDS)
     }
 
     fun saveDeviceName(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        synchronized(lock) {
-            deviceName = trimmed
-            if (currentRoomId == deviceId) {
-                currentRoomName = "${trimmed}的房间"
-            }
-        }
+        deviceName = trimmed
         appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString("device_name", trimmed)?.apply()
         notifyUpdated()
-        ioExecutor.execute { broadcastPresence(includeRelay = true) }
+        ioExecutor.execute {
+            sendUdpAnnouncement(announce = false)
+            syncAllKnownPeers()
+        }
     }
 
-    fun joinRoom(room: AvailableRoom) {
-        if (room.roomId.isEmpty() || room.roomId == currentRoomId) return
-        val old = currentRoomId
-        if (old.isNotEmpty()) {
-            ioExecutor.execute { sendLeave(old) }
-        }
-        synchronized(lock) {
-            currentRoomId = room.roomId
-            currentRoomName = room.roomName
-        }
+    fun getNearbyPeersSnapshot(): List<DeviceRecord> = synchronized(lock) {
+        nearbyPeers.values.sortedBy { it.alias.lowercase() }
+    }
+
+    fun scanNearbyDevices() {
+        if (!scanningFlag.compareAndSet(false, true)) return
         notifyUpdated()
-        ioExecutor.execute { broadcastPresence(includeRelay = true) }
-    }
-
-    fun returnToOwnRoom() {
-        if (currentRoomId == deviceId) return
-        val old = currentRoomId
-        ioExecutor.execute { sendLeave(old) }
-        synchronized(lock) {
-            currentRoomId = deviceId
-            currentRoomName = "${deviceName}的房间"
-        }
-        notifyUpdated()
-        ioExecutor.execute { broadcastPresence(includeRelay = true) }
-    }
-
-    fun getRoomPeersSnapshot(): List<DeviceRecord> = synchronized(lock) {
-        allPeersById.values
-            .filter { it.roomId == currentRoomId }
-            .sortedBy { it.deviceName.lowercase() }
-    }
-
-    fun getAvailableRoomsSnapshot(): List<AvailableRoom> = synchronized(lock) {
-        allPeersById.values
-            .filter { it.roomId != currentRoomId }
-            .groupBy { it.roomId }
-            .map { (rId, members) ->
-                val host = members.firstOrNull { it.deviceId == rId } ?: members.first()
-                AvailableRoom(
-                    roomId = rId,
-                    roomName = host.roomName.ifBlank { "${host.deviceName}的房间" },
-                    hostPlatform = host.platform,
-                    memberCount = members.size,
-                    isLanDirect = members.any { it.connectionMode == "局域网直连" }
-                )
+        ioExecutor.execute {
+            try {
+                refreshNetworkInfo()
+                sendUdpAnnouncement(announce = true)
+                val subnet = localSubnet
+                val selfIp = localIp
+                if (subnet.isNotEmpty()) {
+                    val payload = buildSelfAnnouncementJson(announce = false, forPeerId = null)
+                    val targets = (1..254).map { "$subnet.$it" }.filter { it != selfIp }
+                    val latch = CountDownLatch(targets.size)
+                    for (ip in targets) {
+                        scanPool.execute {
+                            try {
+                                registerWithPeer(ip, DEFAULT_PORT, payload, fast = true)
+                            } finally {
+                                latch.countDown()
+                            }
+                        }
+                    }
+                    latch.await(6, TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+            } finally {
+                scanningFlag.set(false)
+                notifyUpdated()
             }
-            .sortedBy { it.roomName.lowercase() }
+        }
+    }
+
+    fun connectManualIp(rawIp: String, onDone: (Boolean) -> Unit) {
+        val ip = rawIp.trim()
+        if (ip.split(".").size != 4) {
+            onDone(false)
+            return
+        }
+        ioExecutor.execute {
+            val payload = buildSelfAnnouncementJson(announce = false, forPeerId = null)
+            var ok = false
+            for (port in DEFAULT_PORT..(DEFAULT_PORT + 4)) {
+                if (registerWithPeer(ip, port, payload, fast = false)) {
+                    ok = true
+                    break
+                }
+            }
+            onDone(ok)
+        }
     }
 
     fun sendCommand(targetDeviceId: String, action: String, position: Double = 0.0) {
@@ -193,44 +212,40 @@ object SyncEngine {
                 AndroidMediaController.executeCommand(action, position)
                 Thread.sleep(220)
                 AndroidMediaController.refreshState()
-                broadcastPresence(includeRelay = true)
+                syncAllKnownPeers()
             }
             return
         }
 
-        val cmdId = "cmd-" + UUID.randomUUID().toString().replace("-", "").take(8)
-        executedCmdIds.add(cmdId)
-        val cmdJson = JSONObject().apply {
-            put("v", 2)
-            put("type", "command")
-            put("cmdId", cmdId)
-            put("roomId", currentRoomId)
-            put("targetDeviceId", targetDeviceId)
-            put("action", action)
-            put("position", position)
-            put("ts", System.currentTimeMillis())
-        }.toString()
+        val cmd = CommandPacket(
+            cmdId = "cmd-" + UUID.randomUUID().toString().replace("-", "").take(8),
+            targetDeviceId = targetDeviceId,
+            action = action,
+            position = position,
+            ts = System.currentTimeMillis()
+        )
+        executedCmdIds.add(cmd.cmdId)
 
         var peerIp = ""
-        var peerPort = 0
+        var peerPort = DEFAULT_PORT
         synchronized(lock) {
-            val peer = allPeersById[targetDeviceId]
+            val peer = nearbyPeers[targetDeviceId]
             if (peer != null) {
-                allPeersById[targetDeviceId] = peer.copy(player = applyOptimistic(peer.player, action, position))
+                nearbyPeers[targetDeviceId] = peer.copy(player = applyOptimistic(peer.player, action, position))
                 peerIp = peer.ip
-                peerPort = peer.httpPort
+                peerPort = if (peer.port > 0) peer.port else DEFAULT_PORT
             }
         }
         notifyUpdated()
 
-        ioExecutor.execute {
-            if (peerIp.isNotEmpty() && peerPort > 0) {
-                sendHttpPost("http://$peerIp:$peerPort/api/command", cmdJson)
-                sendUdpString(cmdJson, peerIp)
-            }
-            val topic = homeRelayTopic
-            if (topic.isNotEmpty()) {
-                sendHttpPost("$RELAY_BASE/$topic", cmdJson)
+        if (peerIp.isNotEmpty()) {
+            ioExecutor.execute {
+                val ok = postCommandDirect(cmd, peerIp, peerPort)
+                if (!ok) {
+                    synchronized(lock) {
+                        pendingOutgoingCmds.getOrPut(targetDeviceId) { mutableListOf() }.add(cmd)
+                    }
+                }
             }
         }
     }
@@ -247,15 +262,53 @@ object SyncEngine {
         }
     }
 
+    private fun syncAllKnownPeers() {
+        val targets = synchronized(lock) {
+            nearbyPeers.values.filter { it.ip.isNotEmpty() }
+                .map { Triple(it.deviceId, it.ip, if (it.port > 0) it.port else DEFAULT_PORT) }
+        }
+        for ((peerId, ip, port) in targets) {
+            ioExecutor.execute {
+                val payload = buildSelfAnnouncementJson(announce = false, forPeerId = peerId)
+                registerWithPeer(ip, port, payload, fast = false)
+            }
+        }
+    }
+
+    private fun buildSelfAnnouncementJson(announce: Boolean, forPeerId: String?): String {
+        val pendingArr = JSONArray()
+        if (!forPeerId.isNullOrEmpty()) {
+            synchronized(lock) {
+                val list = pendingOutgoingCmds[forPeerId]
+                if (!list.isNullOrEmpty()) {
+                    for (c in list) pendingArr.put(c.toJson())
+                    list.clear()
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("v", 3)
+            put("announce", announce)
+            put("deviceId", deviceId)
+            put("alias", deviceName)
+            put("platform", "android")
+            put("lanName", resolvedRealSsid)
+            put("ip", localIp)
+            put("subnet", localSubnet)
+            put("port", httpPort)
+            put("ts", System.currentTimeMillis())
+            put("player", localPlayer.toJson())
+            if (pendingArr.length() > 0) put("pendingCommands", pendingArr)
+        }.toString()
+    }
+
     private fun refreshNetworkInfo() {
         val ctx = appContext ?: return
         val snap = AndroidNetworkInfo.readSnapshot(ctx)
         localIp = snap.ip
         localSubnet = snap.subnet
         broadcastAddresses = snap.broadcastAddresses
-        if (AndroidNetworkInfo.isValidSsid(snap.ssid)) {
-            resolvedRealSsid = snap.ssid
-        }
+        if (AndroidNetworkInfo.isValidSsid(snap.ssid)) resolvedRealSsid = snap.ssid
         updateDisplayedLanName()
     }
 
@@ -271,74 +324,54 @@ object SyncEngine {
         }
     }
 
-    private fun resolveHomeRelayAndConnect() {
-        ioExecutor.execute {
-            val endpoints = listOf("https://api4.ipify.org", "https://ipv4.icanhazip.com")
-            var publicIp = ""
-            for (ep in endpoints) {
-                try {
-                    val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 3000
-                        readTimeout = 3000
-                    }
-                    val str = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText().trim() }
-                    conn.disconnect()
-                    if (str.split(".").size == 4) {
-                        publicIp = str
-                        break
-                    }
-                } catch (_: Exception) {}
+    private fun registerWithPeer(ip: String, port: Int, payloadJson: String, fast: Boolean): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$ip:$port/api/lmc/v1/register").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = if (fast) 450 else 1500
+                readTimeout = if (fast) 650 else 2000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
-            if (publicIp.isEmpty()) return@execute
-
-            val digest = MessageDigest.getInstance("SHA-256").digest("lmc-v2-home:$publicIp".toByteArray(Charsets.UTF_8))
-            val hex = digest.joinToString("") { "%02x".format(it) }.take(16)
-            val topic = "lmc_v2_home_$hex"
-            homeRelayTopic = topic
-            startRelaySubscription(topic)
-            broadcastPresence(includeRelay = true)
+            conn.outputStream.use { it.write(payloadJson.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 200) {
+                val respBody = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                if (respBody.isNotBlank()) ingestAnnouncementJson(respBody, ip, replyIfAnnounce = false)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 
-    private fun startRelaySubscription(topic: String) {
-        try { relayThread?.interrupt() } catch (_: Exception) {}
-        val t = Thread {
-            val urlStr = "$RELAY_BASE/$topic/sse?since=1m"
-            while (started && homeRelayTopic == topic && !Thread.currentThread().isInterrupted) {
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 5000
-                        readTimeout = 60000
-                    }
-                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
-                        while (started && homeRelayTopic == topic) {
-                            val line = reader.readLine() ?: break
-                            if (!line.startsWith("data:")) continue
-                            val raw = line.substring(5).trim()
-                            try {
-                                val outer = JSONObject(raw)
-                                if (outer.optString("event") == "message") {
-                                    val inner = outer.optString("message", "")
-                                    if (inner.isNotBlank()) {
-                                        handleIncomingJson(inner, "网络同步", "")
-                                    }
-                                }
-                            } catch (_: Exception) {}
-                        }
-                    }
-                } catch (_: Exception) {
-                    try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
-                } finally {
-                    try { conn?.disconnect() } catch (_: Exception) {}
-                }
+    private fun postCommandDirect(cmd: CommandPacket, ip: String, port: Int): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$ip:$port/api/lmc/v1/command").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 1500
+                readTimeout = 2000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
+            conn.outputStream.use { it.write(cmd.toJson().toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 200) {
+                val respBody = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                if (respBody.isNotBlank()) ingestAnnouncementJson(respBody, ip, replyIfAnnounce = false)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
         }
-        t.isDaemon = true
-        t.start()
-        relayThread = t
     }
 
     private fun startUdp() {
@@ -347,7 +380,7 @@ object SyncEngine {
                 val sock = MulticastSocket(null)
                 sock.reuseAddress = true
                 sock.broadcast = true
-                sock.bind(InetSocketAddress(UDP_PORT))
+                sock.bind(InetSocketAddress(DEFAULT_PORT))
                 try { sock.joinGroup(InetAddress.getByName(MULTICAST_GROUP)) } catch (_: Exception) {}
                 udpSocket = sock
 
@@ -357,8 +390,24 @@ object SyncEngine {
                     sock.receive(pkt)
                     val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
                     val senderIp = pkt.address?.hostAddress ?: ""
-                    handleIncomingJson(msg, "局域网直连", senderIp)
+                    ingestAnnouncementJson(msg, senderIp, replyIfAnnounce = true)
                 }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun sendUdpAnnouncement(announce: Boolean) {
+        val bytes = buildSelfAnnouncementJson(announce = announce, forPeerId = null).toByteArray(Charsets.UTF_8)
+        val targets = linkedSetOf<String>()
+        targets.addAll(broadcastAddresses)
+        targets.add(MULTICAST_GROUP)
+        targets.add("255.255.255.255")
+        for (host in targets) {
+            try {
+                val pkt = DatagramPacket(bytes, bytes.size, InetAddress.getByName(host), DEFAULT_PORT)
+                val sock = udpSocket
+                if (sock != null && !sock.isClosed) sock.send(pkt)
+                else DatagramSocket().use { it.broadcast = true; it.send(pkt) }
             } catch (_: Exception) {}
         }
     }
@@ -366,7 +415,7 @@ object SyncEngine {
     private fun startHttpServer() {
         ioExecutor.execute {
             var server: ServerSocket? = null
-            for (port in 41235..41245) {
+            for (port in DEFAULT_PORT..(DEFAULT_PORT + 4)) {
                 try {
                     server = ServerSocket(port)
                     httpPort = port
@@ -382,20 +431,32 @@ object SyncEngine {
                         try {
                             client.soTimeout = 2000
                             val inp = client.getInputStream()
-                            val buf = ByteArray(16384)
+                            val buf = ByteArray(32768)
                             val read = inp.read(buf)
+                            var callerId: String? = null
                             if (read > 0) {
                                 val raw = String(buf, 0, read, Charsets.UTF_8)
                                 val sep = raw.indexOf("\r\n\r\n")
-                                if (sep >= 0) {
-                                    val body = raw.substring(sep + 4)
+                                val headerPart = if (sep >= 0) raw.substring(0, sep) else raw
+                                val reqLine = headerPart.lineSequence().firstOrNull() ?: ""
+                                val body = if (sep >= 0) raw.substring(sep + 4) else ""
+                                val remoteIp = client.inetAddress?.hostAddress ?: ""
+
+                                if (reqLine.contains("/api/lmc/v1/command")) {
                                     if (body.isNotBlank()) {
-                                        handleIncomingJson(body, "局域网直连", client.inetAddress?.hostAddress ?: "")
+                                        executeIncomingCommand(CommandPacket.fromJson(JSONObject(body)))
+                                    }
+                                } else if (reqLine.contains("/api/lmc/v1/register")) {
+                                    if (body.isNotBlank()) {
+                                        callerId = ingestAnnouncementJson(body, remoteIp, replyIfAnnounce = false)
                                     }
                                 }
                             }
-                            val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
-                            client.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
+                            val respBody = buildSelfAnnouncementJson(announce = false, forPeerId = callerId).toByteArray(Charsets.UTF_8)
+                            val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBody.size}\r\nConnection: close\r\n\r\n"
+                                .toByteArray(Charsets.UTF_8)
+                            client.getOutputStream().write(header)
+                            client.getOutputStream().write(respBody)
                             client.getOutputStream().flush()
                         } catch (_: Exception) {
                         } finally {
@@ -407,215 +468,104 @@ object SyncEngine {
         }
     }
 
-    private fun broadcastPresence(includeRelay: Boolean) {
-        val json = JSONObject().apply {
-            put("v", 2)
-            put("type", "presence")
-            put("deviceId", deviceId)
-            put("deviceName", deviceName)
-            put("platform", "android")
-            put("roomId", currentRoomId)
-            put("roomName", currentRoomName)
-            put("lanName", resolvedRealSsid)
-            put("ip", localIp)
-            put("subnet", localSubnet)
-            put("httpPort", httpPort)
-            put("ts", System.currentTimeMillis())
-            put("player", localPlayer.toJson())
-        }.toString()
-
-        val targets = linkedSetOf<String>()
-        targets.addAll(broadcastAddresses)
-        targets.add(MULTICAST_GROUP)
-        targets.add("255.255.255.255")
-
-        val peerEndpoints = synchronized(lock) {
-            allPeersById.values.filter { it.ip.isNotEmpty() }.map { it.ip to it.httpPort }.distinct()
-        }
-        for ((ip, _) in peerEndpoints) targets.add(ip)
-        for (host in targets) sendUdpString(json, host)
-        for ((ip, port) in peerEndpoints) {
-            if (port > 0) ioExecutor.execute { sendHttpPost("http://$ip:$port/api/presence", json) }
-        }
-
-        val topic = homeRelayTopic
-        if (includeRelay && topic.isNotEmpty()) {
-            sendHttpPost("$RELAY_BASE/$topic", json)
-        }
-    }
-
-    private fun sendLeave(roomId: String) {
-        val json = JSONObject().apply {
-            put("v", 2)
-            put("type", "leave")
-            put("deviceId", deviceId)
-            put("roomId", roomId)
-            put("ts", System.currentTimeMillis())
-        }.toString()
-        val targets = linkedSetOf<String>()
-        targets.addAll(broadcastAddresses)
-        targets.add(MULTICAST_GROUP)
-        for (host in targets) sendUdpString(json, host)
-        val topic = homeRelayTopic
-        if (topic.isNotEmpty()) {
-            sendHttpPost("$RELAY_BASE/$topic", json)
-        }
-    }
-
-    private fun sendUdpString(payload: String, host: String) {
-        try {
-            val bytes = payload.toByteArray(Charsets.UTF_8)
-            val addr = InetAddress.getByName(host)
-            val pkt = DatagramPacket(bytes, bytes.size, addr, UDP_PORT)
-            val sock = udpSocket
-            if (sock != null && !sock.isClosed) {
-                sock.send(pkt)
-            } else {
-                DatagramSocket().use { it.broadcast = true; it.send(pkt) }
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun sendHttpPost(urlStr: String, body: String) {
-        try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 2000
-                readTimeout = 2000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            conn.responseCode
-            conn.disconnect()
-        } catch (_: Exception) {}
-    }
-
-    private fun handleIncomingJson(raw: String, sourceMode: String, senderIp: String) {
-        try {
+    private fun ingestAnnouncementJson(raw: String, senderIp: String, replyIfAnnounce: Boolean): String? {
+        return try {
             val obj = JSONObject(raw)
-            val type = obj.optString("type", "")
-            val now = System.currentTimeMillis()
+            val devId = obj.optString("deviceId", "")
+            if (devId.isEmpty() || devId == deviceId) return null
 
-            when (type) {
-                "presence" -> {
-                    val devId = obj.optString("deviceId", "")
-                    if (devId.isEmpty() || devId == deviceId) return
+            val peerSubnet = obj.optString("subnet", "")
+            val peerLanName = obj.optString("lanName", "")
+            if (!AndroidNetworkInfo.isValidSsid(resolvedRealSsid)
+                && localSubnet.isNotEmpty()
+                && peerSubnet == localSubnet
+                && AndroidNetworkInfo.isValidSsid(peerLanName)) {
+                resolvedRealSsid = peerLanName.trim()
+                updateDisplayedLanName()
+            }
 
-                    val peerSubnet = obj.optString("subnet", "")
-                    val peerLanName = obj.optString("lanName", "")
-                    if (!AndroidNetworkInfo.isValidSsid(resolvedRealSsid)
-                        && localSubnet.isNotEmpty()
-                        && peerSubnet == localSubnet
-                        && AndroidNetworkInfo.isValidSsid(peerLanName)) {
-                        resolvedRealSsid = peerLanName.trim()
-                        updateDisplayedLanName()
-                    }
-
-                    val devName = obj.optString("deviceName", "设备")
-                    val roomId = obj.optString("roomId", "").ifBlank { devId }
-                    val roomName = obj.optString("roomName", "").ifBlank { "${devName}的房间" }
-                    val pktTs = obj.optLong("ts", now)
-                    val effIp = senderIp.ifEmpty { obj.optString("ip", "") }
-                    val player = PlayerState.fromJson(obj.optJSONObject("player"))
-
-                    var shouldReply = false
-                    synchronized(lock) {
-                        if (roomId == currentRoomId && devId == roomId && roomName.isNotBlank()) {
-                            currentRoomName = roomName
-                        }
-
-                        val existing = allPeersById[devId]
-                        if (existing != null) {
-                            if (pktTs < existing.lastPacketTs) return
-                            val mode = if (sourceMode == "局域网直连" || existing.connectionMode == "局域网直连") "局域网直连" else "网络同步"
-                            allPeersById[devId] = existing.copy(
-                                deviceName = devName,
-                                platform = obj.optString("platform", existing.platform),
-                                roomId = roomId,
-                                roomName = roomName,
-                                lanName = peerLanName,
-                                ip = effIp.ifEmpty { existing.ip },
-                                subnet = peerSubnet,
-                                httpPort = obj.optInt("httpPort", existing.httpPort),
-                                lastSeen = now,
-                                lastPacketTs = pktTs,
-                                connectionMode = mode,
-                                player = player
-                            )
-                        } else {
-                            allPeersById[devId] = DeviceRecord(
-                                deviceId = devId,
-                                deviceName = devName,
-                                platform = obj.optString("platform", "windows"),
-                                roomId = roomId,
-                                roomName = roomName,
-                                lanName = peerLanName,
-                                ip = effIp,
-                                subnet = peerSubnet,
-                                httpPort = obj.optInt("httpPort", 41235),
-                                lastSeen = now,
-                                lastPacketTs = pktTs,
-                                connectionMode = sourceMode,
-                                player = player
-                            )
-                            shouldReply = true
-                        }
-                    }
-                    notifyUpdated()
-                    if (shouldReply) ioExecutor.execute { broadcastPresence(includeRelay = true) }
-                }
-
-                "leave" -> {
-                    val devId = obj.optString("deviceId", "")
-                    val leftRoom = obj.optString("roomId", "")
-                    val pktTs = obj.optLong("ts", now)
-                    var changed = false
-                    synchronized(lock) {
-                        val existing = allPeersById[devId]
-                        if (existing != null && pktTs >= existing.lastPacketTs && existing.roomId == leftRoom) {
-                            allPeersById[devId] = existing.copy(
-                                roomId = existing.deviceId,
-                                roomName = "${existing.deviceName}的房间",
-                                lastPacketTs = pktTs
-                            )
-                            changed = true
-                        }
-                    }
-                    if (changed) notifyUpdated()
-                }
-
-                "command" -> {
-                    val cmdId = obj.optString("cmdId", "")
-                    val pktTs = obj.optLong("ts", now)
-                    val roomId = obj.optString("roomId", "")
-                    if (cmdId.isEmpty() || pktTs < startupMs - 5000 || roomId != currentRoomId) return
-                    if (!executedCmdIds.add(cmdId)) return
-
-                    val targetId = obj.optString("targetDeviceId", "")
-                    if (targetId == deviceId) {
-                        val action = obj.optString("action", "toggle")
-                        val pos = obj.optDouble("position", 0.0).takeIf { !it.isNaN() } ?: 0.0
-                        localPlayer = applyOptimistic(localPlayer, action, pos)
-                        notifyUpdated()
-                        ioExecutor.execute {
-                            AndroidMediaController.executeCommand(action, pos)
-                            Thread.sleep(220)
-                            AndroidMediaController.refreshState()
-                            broadcastPresence(includeRelay = true)
-                        }
-                    }
+            val pendingArr = obj.optJSONArray("pendingCommands")
+            if (pendingArr != null) {
+                for (i in 0 until pendingArr.length()) {
+                    pendingArr.optJSONObject(i)?.let { executeIncomingCommand(CommandPacket.fromJson(it)) }
                 }
             }
-        } catch (_: Exception) {}
+
+            val now = System.currentTimeMillis()
+            val pktTs = obj.optLong("ts", now)
+            val effIp = if (senderIp.isNotEmpty() && senderIp != "0.0.0.0" && senderIp != "127.0.0.1") senderIp else obj.optString("ip", "")
+            val effPort = obj.optInt("port", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
+            val alias = obj.optString("alias", "").ifBlank { obj.optString("deviceName", "设备") }
+            val player = PlayerState.fromJson(obj.optJSONObject("player"))
+            val announce = obj.optBoolean("announce", false)
+
+            var isNew = false
+            synchronized(lock) {
+                val existing = nearbyPeers[devId]
+                if (existing != null) {
+                    if (pktTs > 0 && pktTs < existing.lastPacketTs) return devId
+                    nearbyPeers[devId] = existing.copy(
+                        alias = alias.ifBlank { existing.alias },
+                        platform = obj.optString("platform", existing.platform),
+                        lanName = peerLanName,
+                        ip = effIp.ifEmpty { existing.ip },
+                        subnet = peerSubnet,
+                        port = effPort,
+                        lastSeen = now,
+                        lastPacketTs = pktTs,
+                        player = player
+                    )
+                } else {
+                    isNew = true
+                    nearbyPeers[devId] = DeviceRecord(
+                        deviceId = devId,
+                        alias = alias,
+                        platform = obj.optString("platform", "windows"),
+                        lanName = peerLanName,
+                        ip = effIp,
+                        subnet = peerSubnet,
+                        port = effPort,
+                        lastSeen = now,
+                        lastPacketTs = pktTs,
+                        player = player
+                    )
+                }
+            }
+            notifyUpdated()
+
+            if (((replyIfAnnounce && announce) || isNew) && effIp.isNotEmpty()) {
+                ioExecutor.execute {
+                    val reply = buildSelfAnnouncementJson(announce = false, forPeerId = devId)
+                    registerWithPeer(effIp, effPort, reply, fast = false)
+                }
+            }
+            devId
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun executeIncomingCommand(cmd: CommandPacket) {
+        if (cmd.cmdId.isEmpty() || cmd.ts < startupMs - 5000) return
+        if (cmd.targetDeviceId.isNotEmpty() && cmd.targetDeviceId != deviceId) return
+        if (!executedCmdIds.add(cmd.cmdId)) return
+
+        localPlayer = applyOptimistic(localPlayer, cmd.action, cmd.position)
+        notifyUpdated()
+        ioExecutor.execute {
+            AndroidMediaController.executeCommand(cmd.action, cmd.position)
+            Thread.sleep(220)
+            AndroidMediaController.refreshState()
+            syncAllKnownPeers()
+        }
     }
 
     private fun pruneStalePeers() {
         val now = System.currentTimeMillis()
         var changed = false
         synchronized(lock) {
-            val stale = allPeersById.filterValues { now - it.lastSeen > 25_000 }.keys.toList()
-            for (id in stale) { allPeersById.remove(id); changed = true }
+            val stale = nearbyPeers.filterValues { now - it.lastSeen > 20_000 }.keys.toList()
+            for (id in stale) { nearbyPeers.remove(id); changed = true }
         }
         if (changed) notifyUpdated()
     }

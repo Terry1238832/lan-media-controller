@@ -3,6 +3,7 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
+    let startMinimized = CommandLine.arguments.contains("--minimized")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -25,7 +26,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         self.statusItem = item
 
-        NSApp.activate(ignoringOtherApps: true)
+        if startMinimized {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                for win in NSApp.windows {
+                    if win.canBecomeMain {
+                        win.orderOut(nil)
+                    }
+                }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -16,6 +16,9 @@ struct LanMediaControllerApp: App {
 struct ContentView: View {
     @ObservedObject var engine: MediaRemoteBridge
     @State private var nameInput = ""
+    @State private var showManualIP = false
+    @State private var manualIPInput = ""
+    @State private var manualIPStatus = "直连"
 
     private let bgColor = Color(red: 0.043, green: 0.067, blue: 0.125)
     private let cardBg = Color(red: 0.086, green: 0.125, blue: 0.212)
@@ -27,7 +30,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     headerBar
-                    identityAndRoomCard
+                    identityAndScanCard
                     playersSection
                 }
                 .padding(16)
@@ -53,7 +56,7 @@ struct ContentView: View {
                 Text("四端局域网媒体控制器")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundColor(.white)
-                Text("Native iOS · 启动自动开房")
+                Text("LocalSend 极简直连 · 发现即控制")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.55))
             }
@@ -75,113 +78,97 @@ struct ContentView: View {
         }
     }
 
-    private var identityAndRoomCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("本机设备名称")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.6))
-                    Spacer()
-                    IOSPlatformBadge(platform: .ios)
-                }
+    private var identityAndScanCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("本机名称")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.6))
+                IOSPlatformBadge(platform: .ios)
+                Spacer()
+                Text("后台保活已开启")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.green)
+            }
 
-                HStack(spacing: 8) {
-                    TextField("输入设备名称", text: $nameInput)
-                        .font(.system(size: 14))
+            HStack(spacing: 8) {
+                TextField("输入设备名称", text: $nameInput)
+                    .font(.system(size: 14))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.32))
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor, lineWidth: 1))
+
+                Button(action: { engine.saveDeviceName(nameInput) }) {
+                    Text("保存名称")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.32))
+                        .background(Color.white.opacity(0.12))
                         .cornerRadius(10)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor, lineWidth: 1))
-
-                    Button(action: { engine.saveDeviceName(nameInput) }) {
-                        Text("保存名称")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color.white.opacity(0.12))
-                            .cornerRadius(10)
-                    }
                 }
             }
 
             Divider().background(borderColor)
 
-            // Current Room Banner
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button(action: { engine.scanNearbyDevices() }) {
                     HStack(spacing: 6) {
-                        Text("当前所在房间")
-                            .font(.system(size: 11))
-                            .foregroundColor(.white.opacity(0.55))
-                        Text(engine.isHostingOwnRoom ? "默认已开房" : "已加入对方房间")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(engine.isHostingOwnRoom ? .green : Color(red: 0.38, green: 0.65, blue: 0.98))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background((engine.isHostingOwnRoom ? Color.green : Color.blue).opacity(0.18))
-                            .cornerRadius(6)
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                        Text(engine.isScanning ? "正在扫描局域网设备..." : "扫描附近设备")
                     }
-                    Text(engine.currentRoomName)
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(engine.isScanning ? Color.blue.opacity(0.65) : Color.blue)
+                    .cornerRadius(10)
                 }
-                Spacer()
-                if !engine.isHostingOwnRoom {
-                    Button(action: { engine.returnToOwnRoom() }) {
-                        Text("回到我的房间")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.red.opacity(0.85))
-                            .cornerRadius(9)
-                    }
+
+                Button(action: { showManualIP.toggle() }) {
+                    Text("+ 手动 IP")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.white.opacity(0.1))
+                        .cornerRadius(10)
                 }
             }
 
-            // Discoverable Other Rooms (One-Click Join)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("可加入的其他设备房间")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.6))
+            if showManualIP {
+                HStack(spacing: 8) {
+                    TextField("输入局域网 IP（如 10.0.0.206）", text: $manualIPInput)
+                        .keyboardType(.numbersAndPunctuation)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Color.black.opacity(0.32))
+                        .cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderColor, lineWidth: 1))
 
-                if engine.availableRooms.isEmpty {
-                    Text("正在自动发现其他设备房间，对方打开软件后可直接点击加入...")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.45))
-                } else {
-                    ForEach(engine.availableRooms) { room in
-                        HStack(spacing: 10) {
-                            IOSPlatformBadge(platform: room.hostPlatform)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(room.roomName)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Text("\(room.memberCount) 台设备 · \(room.isLanDirect ? "局域网直连" : "网络发现")")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.white.opacity(0.5))
-                            }
-                            Spacer()
-                            Button(action: { engine.joinRoom(room) }) {
-                                Text("加入")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(Color.blue)
-                                    .cornerRadius(9)
-                            }
+                    Button(action: {
+                        manualIPStatus = "连接中..."
+                        let target = manualIPInput
+                        Task {
+                            let ok = await engine.connectManualIP(target)
+                            manualIPStatus = ok ? "已连接" : "未响应"
+                            if ok { manualIPInput = "" }
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            manualIPStatus = "直连"
                         }
-                        .padding(10)
-                        .background(Color.black.opacity(0.24))
-                        .cornerRadius(11)
-                        .overlay(RoundedRectangle(cornerRadius: 11).stroke(borderColor, lineWidth: 1))
+                    }) {
+                        Text(manualIPStatus)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color(red: 0.06, green: 0.72, blue: 0.5))
+                            .cornerRadius(10)
                     }
                 }
             }
@@ -195,32 +182,31 @@ struct ContentView: View {
     private var playersSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("房间内设备播放器")
+                Text("附近设备播放器（发现即控制）")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white.opacity(0.65))
                 Spacer()
-                Text("共 \(1 + engine.roomPeers.count) 台设备在线")
+                Text(engine.nearbyPeers.isEmpty ? "本机 + 0 台附近设备" : "已发现 \(engine.nearbyPeers.count) 台附近设备")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.5))
             }
             .padding(.horizontal, 4)
 
-            // Local iPhone player card (always shown — detects 喜马拉雅 / 外部音频 & Apple Music)
             IOSPlayerCardView(
                 deviceName: engine.deviceName,
                 platform: .ios,
-                connectionMode: .local,
+                subTag: "本机",
                 player: engine.localPlayer,
                 nowMs: engine.uiTick
             ) { action, pos in
                 engine.sendCommand(to: engine.deviceId, action: action, position: pos)
             }
 
-            ForEach(engine.roomPeers) { peer in
+            ForEach(engine.nearbyPeers) { peer in
                 IOSPlayerCardView(
-                    deviceName: peer.deviceName,
+                    deviceName: peer.alias,
                     platform: peer.platform,
-                    connectionMode: peer.connectionMode,
+                    subTag: peer.ip.isEmpty ? "局域网" : peer.ip,
                     player: peer.player,
                     nowMs: engine.uiTick
                 ) { action, pos in
@@ -257,7 +243,7 @@ struct IOSPlatformBadge: View {
 struct IOSPlayerCardView: View {
     let deviceName: String
     let platform: IOSPlatformType
-    let connectionMode: IOSConnectionMode
+    let subTag: String
     let player: IOSPlayerState
     let nowMs: Int64
     let onCommand: (String, Double) -> Void
@@ -270,6 +256,7 @@ struct IOSPlayerCardView: View {
     var body: some View {
         let maxDur = max(1.0, player.duration > 0 ? player.duration : 300.0)
         let displayedPos = isDragging ? dragValue : min(maxDur, player.livePosition(nowMs: nowMs))
+        let isSelf = subTag == "本机"
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -279,12 +266,12 @@ struct IOSPlayerCardView: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
 
-                Text(connectionMode.rawValue)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(connectionMode == .lan ? .green : .white.opacity(0.6))
+                Text(subTag)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(isSelf ? .white.opacity(0.6) : .green)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(connectionMode == .lan ? Color.green.opacity(0.16) : Color.white.opacity(0.08))
+                    .background(isSelf ? Color.white.opacity(0.08) : Color.green.opacity(0.16))
                     .cornerRadius(6)
 
                 Spacer()

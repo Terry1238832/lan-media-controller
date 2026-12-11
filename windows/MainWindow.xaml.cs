@@ -17,12 +17,14 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, PlayerCardWidget> _cards = new();
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private bool _reallyExiting;
+    private bool _engineStarted;
 
-    public MainWindow()
+    public MainWindow(bool startMinimized = false)
     {
         InitializeComponent();
 
         DeviceNameBox.Text = _engine.DeviceName;
+        AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
         _engine.StateUpdated += () => Dispatcher.BeginInvoke(RefreshUI);
 
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -30,12 +32,25 @@ public partial class MainWindow : Window
         _uiTimer.Start();
 
         SetupTrayIcon();
-        Loaded += async (_, _) =>
+
+        // Start sync engine immediately (even when launched minimized to system tray on boot!)
+        _ = StartEngineOnceAsync();
+
+        if (startMinimized)
         {
-            RefreshUI();
-            await _engine.StartAsync();
-            RefreshUI();
-        };
+            WindowState = WindowState.Minimized;
+            ShowInTaskbar = true;
+            Hide();
+        }
+    }
+
+    private async Task StartEngineOnceAsync()
+    {
+        if (_engineStarted) return;
+        _engineStarted = true;
+        RefreshUI();
+        await _engine.StartAsync();
+        RefreshUI();
     }
 
     private void SetupTrayIcon()
@@ -52,6 +67,7 @@ public partial class MainWindow : Window
             };
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add("打开主窗口", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+            menu.Items.Add("扫描附近设备", null, (_, _) => _ = _engine.ScanNearbyDevicesAsync());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("退出程序", null, (_, _) => Dispatcher.Invoke(ExitCompletely));
             _trayIcon.ContextMenuStrip = menu;
@@ -65,6 +81,7 @@ public partial class MainWindow : Window
         Show();
         WindowState = WindowState.Normal;
         Activate();
+        RefreshUI();
     }
 
     private void ExitCompletely()
@@ -97,116 +114,57 @@ public partial class MainWindow : Window
         _engine.SaveDeviceName(DeviceNameBox.Text);
     }
 
-    private void ReturnOwnRoomBtn_Click(object sender, RoutedEventArgs e)
+    private void AutoStartCheck_Click(object sender, RoutedEventArgs e)
     {
-        _engine.ReturnToOwnRoom();
+        bool desired = AutoStartCheck.IsChecked == true;
+        AutoStartManager.SetEnabled(desired);
+        AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
+    }
+
+    private async void ScanBtn_Click(object sender, RoutedEventArgs e)
+    {
+        await _engine.ScanNearbyDevicesAsync();
+    }
+
+    private void ToggleManualIpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ManualIpPanel.Visibility = ManualIpPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        if (ManualIpPanel.Visibility == Visibility.Visible)
+            ManualIpBox.Focus();
+    }
+
+    private async void ConnectIpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ConnectIpBtn.Content = "连接中...";
+        var ok = await _engine.ConnectManualIpAsync(ManualIpBox.Text);
+        ConnectIpBtn.Content = ok ? "已连接" : "未响应";
+        if (ok) ManualIpBox.Text = "";
+        await Task.Delay(1200);
+        ConnectIpBtn.Content = "直连";
     }
 
     private void RefreshUI()
     {
         LanNameText.Text = _engine.DisplayedLanName;
-        CurrentRoomNameText.Text = _engine.CurrentRoomName;
+        ScanBtn.Content = _engine.IsScanning ? "正在扫描局域网设备..." : "🔄 扫描附近设备";
+        ScanBtn.Background = BrushFromHex(_engine.IsScanning ? "#1D4ED8" : "#3B82F6");
 
-        bool hostingOwn = _engine.IsHostingOwnRoom;
-        RoomRoleText.Text = hostingOwn ? "默认已开房" : "已加入对方房间";
-        RoomRoleBadge.Background = BrushFromHex(hostingOwn ? "#143C33" : "#1E3A5F");
-        RoomRoleText.Foreground = BrushFromHex(hostingOwn ? "#34D399" : "#60A5FA");
-        ReturnOwnRoomBtn.Visibility = hostingOwn ? Visibility.Collapsed : Visibility.Visible;
+        var peers = _engine.GetNearbyPeersSnapshot();
+        DeviceCountText.Text = peers.Count > 0
+            ? $"已发现 {peers.Count} 台附近设备（共 {1 + peers.Count} 台）"
+            : "本机 + 0 台附近设备";
 
-        var rooms = _engine.GetAvailableRoomsSnapshot();
-        AvailableRoomsPanel.Children.Clear();
-        if (rooms.Count == 0)
-        {
-            EmptyRoomsHint.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            EmptyRoomsHint.Visibility = Visibility.Collapsed;
-            var btnStyle = (Style)FindResource("DarkButtonStyle");
-            foreach (var room in rooms)
-            {
-                var roomCopy = room;
-                var rowBorder = new Border
-                {
-                    Background = BrushFromHex("#0D1526"),
-                    BorderBrush = BrushFromHex("#24334F"),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(11),
-                    Padding = new Thickness(10),
-                    Margin = new Thickness(0, 0, 0, 8)
-                };
-
-                var rowGrid = new Grid();
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var (pBg, pFg) = PlatformColors(room.HostPlatform);
-                var pBadge = new Border
-                {
-                    Background = BrushFromHex(pBg),
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(8, 3, 8, 3),
-                    Margin = new Thickness(0, 0, 10, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = ProtocolJson.PlatformDisplayName(room.HostPlatform),
-                        FontSize = 11,
-                        FontWeight = FontWeights.Bold,
-                        Foreground = BrushFromHex(pFg)
-                    }
-                };
-
-                var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                infoStack.Children.Add(new TextBlock
-                {
-                    Text = room.RoomName,
-                    FontSize = 14,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = BrushFromHex("#F8FAFC"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-                infoStack.Children.Add(new TextBlock
-                {
-                    Text = $"{room.MemberCount} 台设备 · {(room.IsLanDirect ? "局域网直连" : "网络发现")}",
-                    FontSize = 11,
-                    Foreground = BrushFromHex("#94A3B8"),
-                    Margin = new Thickness(0, 2, 0, 0)
-                });
-
-                var joinBtn = new System.Windows.Controls.Button
-                {
-                    Content = "加入",
-                    Style = btnStyle,
-                    Background = BrushFromHex("#3B82F6"),
-                    FontSize = 13,
-                    FontWeight = FontWeights.Bold,
-                    Padding = new Thickness(14, 7, 14, 7),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                joinBtn.Click += (_, _) => _engine.JoinRoom(roomCopy);
-
-                Grid.SetColumn(pBadge, 0);
-                Grid.SetColumn(infoStack, 1);
-                Grid.SetColumn(joinBtn, 2);
-                rowGrid.Children.Add(pBadge);
-                rowGrid.Children.Add(infoStack);
-                rowGrid.Children.Add(joinBtn);
-                rowBorder.Child = rowGrid;
-                AvailableRoomsPanel.Children.Add(rowBorder);
-            }
-        }
-
-        var peers = _engine.GetRoomPeersSnapshot();
-        DeviceCountText.Text = $"共 {1 + peers.Count} 台设备在线";
-
-        var desired = new List<(string id, string name, string platform, string connMode, PlayerState player)>
+        var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player)>
         {
             (_engine.DeviceId, _engine.DeviceName, "windows", "本机", _engine.GetLocalPlayerSnapshot())
         };
         foreach (var p in peers)
-            desired.Add((p.DeviceId, p.DeviceName, p.Platform, p.ConnectionMode, p.Player));
+        {
+            var tag = string.IsNullOrEmpty(p.Ip) ? "局域网" : p.Ip;
+            desired.Add((p.DeviceId, p.Alias, p.Platform, tag, p.Player));
+        }
 
         var desiredIds = desired.Select(d => d.id).ToHashSet();
         var toRemove = _cards.Keys.Where(k => !desiredIds.Contains(k)).ToList();
@@ -228,7 +186,7 @@ public partial class MainWindow : Window
                 _cards[targetId] = card;
                 PlayersContainer.Children.Add(card.Root);
             }
-            card.Update(item.name, item.platform, item.connMode, item.player, now);
+            card.Update(item.alias, item.platform, item.subTag, item.player, now);
         }
     }
 
@@ -261,8 +219,8 @@ internal sealed class PlayerCardWidget
     private readonly Border _platformBadge;
     private readonly TextBlock _platformText;
     private readonly TextBlock _deviceNameText;
-    private readonly Border _connBadge;
-    private readonly TextBlock _connText;
+    private readonly Border _subTagBadge;
+    private readonly TextBlock _subTagText;
     private readonly Border _appBadge;
     private readonly TextBlock _appText;
     private readonly Ellipse _statusDot;
@@ -289,8 +247,8 @@ internal sealed class PlayerCardWidget
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        _connText = new TextBlock { FontSize = 10, FontWeight = FontWeights.SemiBold };
-        _connBadge = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = _connText };
+        _subTagText = new TextBlock { FontSize = 10, FontFamily = new System.Windows.Media.FontFamily("Consolas"), FontWeight = FontWeights.SemiBold };
+        _subTagBadge = new Border { CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = _subTagText };
 
         _appText = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = MainWindow.BrushFromHex("#FACC15") };
         _appBadge = new Border { Background = MainWindow.BrushFromHex("#2E2A16"), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 3, 8, 3), HorizontalAlignment = System.Windows.HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Child = _appText };
@@ -303,11 +261,11 @@ internal sealed class PlayerCardWidget
 
         Grid.SetColumn(_platformBadge, 0);
         Grid.SetColumn(_deviceNameText, 1);
-        Grid.SetColumn(_connBadge, 2);
+        Grid.SetColumn(_subTagBadge, 2);
         Grid.SetColumn(_appBadge, 3);
         topGrid.Children.Add(_platformBadge);
         topGrid.Children.Add(_deviceNameText);
-        topGrid.Children.Add(_connBadge);
+        topGrid.Children.Add(_subTagBadge);
         topGrid.Children.Add(_appBadge);
 
         _statusDot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -395,7 +353,7 @@ internal sealed class PlayerCardWidget
         };
     }
 
-    public void Update(string deviceName, string platform, string connMode, PlayerState player, long nowMs)
+    public void Update(string deviceName, string platform, string subTag, PlayerState player, long nowMs)
     {
         _lastPlayer = player.Clone();
 
@@ -406,10 +364,10 @@ internal sealed class PlayerCardWidget
 
         _deviceNameText.Text = deviceName;
 
-        _connText.Text = connMode;
-        bool isLan = connMode == "局域网直连";
-        _connBadge.Background = MainWindow.BrushFromHex(isLan ? "#143C33" : "#222E44");
-        _connText.Foreground = MainWindow.BrushFromHex(isLan ? "#34D399" : "#94A3B8");
+        _subTagText.Text = subTag;
+        bool isSelf = subTag == "本机";
+        _subTagBadge.Background = MainWindow.BrushFromHex(isSelf ? "#222E44" : "#143C33");
+        _subTagText.Foreground = MainWindow.BrushFromHex(isSelf ? "#94A3B8" : "#34D399");
 
         if (!string.IsNullOrWhiteSpace(player.AppName))
         {

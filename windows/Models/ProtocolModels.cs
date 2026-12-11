@@ -81,68 +81,44 @@ public sealed class PlayerState
     };
 }
 
-public sealed class DeviceRecord
-{
-    public string DeviceId { get; set; } = "";
-    public string DeviceName { get; set; } = "";
-    public string Platform { get; set; } = "windows";
-    public string RoomId { get; set; } = "";
-    public string RoomName { get; set; } = "";
-    public string LanName { get; set; } = "";
-    public string Ip { get; set; } = "";
-    public string Subnet { get; set; } = "";
-    public int HttpPort { get; set; }
-    public long LastSeen { get; set; }
-    public long LastPacketTs { get; set; }
-    public string ConnectionMode { get; set; } = "局域网直连";
-    public PlayerState Player { get; set; } = new();
-}
-
-public sealed class AvailableRoom
-{
-    public string RoomId { get; set; } = "";
-    public string RoomName { get; set; } = "";
-    public string HostPlatform { get; set; } = "windows";
-    public int MemberCount { get; set; }
-    public bool IsLanDirect { get; set; }
-}
-
-public sealed class PresencePacket
-{
-    public int V { get; set; } = 2;
-    public string Type { get; set; } = "presence";
-    public string DeviceId { get; set; } = "";
-    public string DeviceName { get; set; } = "";
-    public string Platform { get; set; } = "windows";
-    public string RoomId { get; set; } = "";
-    public string RoomName { get; set; } = "";
-    public string LanName { get; set; } = "";
-    public string Ip { get; set; } = "";
-    public string Subnet { get; set; } = "";
-    public int HttpPort { get; set; } = 41235;
-    public long Ts { get; set; }
-    public PlayerState Player { get; set; } = new();
-}
-
-public sealed class LeavePacket
-{
-    public int V { get; set; } = 2;
-    public string Type { get; set; } = "leave";
-    public string DeviceId { get; set; } = "";
-    public string RoomId { get; set; } = "";
-    public long Ts { get; set; }
-}
-
 public sealed class CommandPacket
 {
-    public int V { get; set; } = 2;
-    public string Type { get; set; } = "command";
+    public int V { get; set; } = 3;
     public string CmdId { get; set; } = "";
-    public string RoomId { get; set; } = "";
     public string TargetDeviceId { get; set; } = "";
     public string Action { get; set; } = "toggle";
     public double Position { get; set; }
     public long Ts { get; set; }
+}
+
+public sealed class DeviceAnnouncement
+{
+    public int V { get; set; } = 3;
+    public bool Announce { get; set; }
+    public string DeviceId { get; set; } = "";
+    public string Alias { get; set; } = "";
+    public string Platform { get; set; } = "windows";
+    public string LanName { get; set; } = "";
+    public string Ip { get; set; } = "";
+    public string Subnet { get; set; } = "";
+    public int Port { get; set; } = 53318;
+    public long Ts { get; set; }
+    public PlayerState Player { get; set; } = new();
+    public List<CommandPacket>? PendingCommands { get; set; }
+}
+
+public sealed class DeviceRecord
+{
+    public string DeviceId { get; set; } = "";
+    public string Alias { get; set; } = "";
+    public string Platform { get; set; } = "windows";
+    public string LanName { get; set; } = "";
+    public string Ip { get; set; } = "";
+    public string Subnet { get; set; } = "";
+    public int Port { get; set; } = 53318;
+    public long LastSeen { get; set; }
+    public long LastPacketTs { get; set; }
+    public PlayerState Player { get; set; } = new();
 }
 
 public sealed class AppConfig
