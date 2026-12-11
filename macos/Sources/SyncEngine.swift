@@ -684,7 +684,7 @@ final class SyncEngine: ObservableObject {
     }
 
     private func executeIncomingCommand(_ cmd: CommandPacket) {
-        guard !cmd.cmdId.isEmpty, cmd.ts >= startupMs - 5000 else { return }
+        guard !cmd.cmdId.isEmpty else { return }
         guard cmd.targetDeviceId.isEmpty || cmd.targetDeviceId == deviceId else { return }
         guard !executedCmdIds.contains(cmd.cmdId) else { return }
         executedCmdIds.insert(cmd.cmdId)

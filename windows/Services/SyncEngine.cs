@@ -776,7 +776,6 @@ public sealed class SyncEngine : IDisposable
     private void ExecuteIncomingCommand(CommandPacket cmd)
     {
         if (string.IsNullOrEmpty(cmd.CmdId)) return;
-        if (cmd.Ts < _startupMs - 5000) return;
         if (!string.IsNullOrEmpty(cmd.TargetDeviceId) && cmd.TargetDeviceId != DeviceId) return;
         if (!_executedCmdIds.TryAdd(cmd.CmdId, 1)) return;
 

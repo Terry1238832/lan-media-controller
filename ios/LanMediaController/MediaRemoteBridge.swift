@@ -131,12 +131,15 @@ final class IOSLocalMediaController {
     private var setElapsedPtr: MRSetElapsedFunc?
 
     private var silentKeepAlivePlayer: AVAudioPlayer?
+    private var pulsePlayer: AVAudioPlayer?
     private var holdingExclusiveInterrupt = false
     private var everSawExternalAudio = false
     private var externalAudioRunning = false
     private var externalElapsedAnchor: Double = 0
     private var externalUpdatedAt: Int64 = iosNowMillis()
     private var ximalayaInstalled = false
+    private var controlHint: String? = nil
+    private var controlHintExpiresAt: Int64 = 0
 
     var onStateChanged: ((IOSPlayerState) -> Void)?
 
@@ -152,9 +155,16 @@ final class IOSLocalMediaController {
             name: AVAudioSession.silenceSecondaryAudioHintNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
     }
 
     deinit {
+        pulsePlayer?.stop()
         silentKeepAlivePlayer?.stop()
         NotificationCenter.default.removeObserver(self)
     }
@@ -185,19 +195,51 @@ final class IOSLocalMediaController {
 
     private func startSilentKeepAliveIfNeeded() {
         if let p = silentKeepAlivePlayer, p.isPlaying { return }
-        let wavData = Self.makeSilentWavData()
+        let wavData = Self.makeSilentWavData(durationSeconds: 1)
         if let player = try? AVAudioPlayer(data: wavData) {
             player.numberOfLoops = -1
-            player.volume = 0.0
+            // PCM payload is strictly all-zero samples (inaudible); keep gain at 1.0 so CoreAudio never skips routing assertion.
+            player.volume = 1.0
             player.prepareToPlay()
             player.play()
             silentKeepAlivePlayer = player
         }
     }
 
-    private static func makeSilentWavData() -> Data {
+    private func triggerSilentAudioPulse() {
+        let wavData = Self.makeSilentWavData(durationSeconds: 1)
+        if let player = try? AVAudioPlayer(data: wavData) {
+            player.numberOfLoops = 0
+            player.volume = 1.0
+            player.prepareToPlay()
+            player.play()
+            pulsePlayer = player
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak player] in
+                player?.stop()
+                if self?.pulsePlayer === player {
+                    self?.pulsePlayer = nil
+                }
+            }
+        }
+    }
+
+    func ensureKeepAliveOnForeground() {
+        controlHint = nil
+        if !holdingExclusiveInterrupt {
+            configurePassiveKeepAliveSession()
+        } else {
+            startSilentKeepAliveIfNeeded()
+        }
+    }
+
+    private func isOtherAudioCurrentlyPlaying() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        return session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
+    }
+
+    private static func makeSilentWavData(durationSeconds: UInt32 = 1) -> Data {
         let sampleRate: UInt32 = 8000
-        let numSamples: UInt32 = 8000
+        let numSamples: UInt32 = sampleRate * max(1, durationSeconds)
         let dataSize: UInt32 = numSamples * 2
         let fileSize: UInt32 = 36 + dataSize
         var d = Data()
@@ -219,7 +261,30 @@ final class IOSLocalMediaController {
     }
 
     @objc private func handleSecondaryAudioHint(_ note: Notification) {
-        pollAndEmit()
+        DispatchQueue.main.async { [weak self] in
+            self?.pollAndEmit()
+        }
+    }
+
+    @objc private func handleAudioInterruption(_ note: Notification) {
+        guard let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch type {
+            case .began:
+                // Another app reclaimed playback (e.g. user pressed Play inside Ximalaya).
+                self.holdingExclusiveInterrupt = false
+                self.pollAndEmit()
+            case .ended:
+                if !self.holdingExclusiveInterrupt {
+                    self.configurePassiveKeepAliveSession()
+                }
+                self.pollAndEmit()
+            @unknown default:
+                break
+            }
+        }
     }
 
     func pollAndEmit() {
@@ -260,10 +325,13 @@ final class IOSLocalMediaController {
                 externalUpdatedAt = now
             }
             let appLabel = ximalayaInstalled ? "喜马拉雅 / 外部音频" : "外部音频"
+            let artistLine = (controlHint != nil && now < controlHintExpiresAt)
+                ? (controlHint ?? "iOS 沙盒仅允许检测播放状态与暂停恢复")
+                : "iOS 沙盒仅允许检测播放状态与暂停恢复"
             return IOSPlayerState(
                 appName: appLabel,
                 title: "正在播放音频",
-                artist: "iOS 沙盒仅允许检测播放状态与暂停恢复",
+                artist: artistLine,
                 isPlaying: true,
                 position: externalElapsedAnchor,
                 duration: 0,
@@ -271,6 +339,7 @@ final class IOSLocalMediaController {
                 updatedAt: externalUpdatedAt
             )
         } else if everSawExternalAudio || holdingExclusiveInterrupt {
+            controlHint = nil
             if externalAudioRunning {
                 let delta = max(0, Double(now - externalUpdatedAt) / 1000.0)
                 externalElapsedAnchor += delta
@@ -295,10 +364,10 @@ final class IOSLocalMediaController {
 
     func executeCommand(action: String, position: Double = 0) {
         let mp = MPMusicPlayerController.systemMusicPlayer
-        let session = AVAudioSession.sharedInstance()
-        let otherPlaying = session.isOtherAudioPlaying || session.secondaryAudioShouldBeSilencedHint
+        let otherPlaying = isOtherAudioCurrentlyPlaying()
 
-        if mp.nowPlayingItem != nil && !otherPlaying && !holdingExclusiveInterrupt {
+        // Note: while Apple Music itself is playing, AVAudioSession.isOtherAudioPlaying is also true.
+        if mp.nowPlayingItem != nil && (mp.playbackState == .playing || (!otherPlaying && !holdingExclusiveInterrupt)) {
             switch action {
             case "play": mp.play()
             case "pause": mp.pause()
@@ -348,20 +417,80 @@ final class IOSLocalMediaController {
         }
     }
 
-    private func interruptExternalAudioToPause() {
-        silentKeepAlivePlayer?.stop()
+    private func activateExclusivePlayback(spokenOnly: Bool) -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
+            if spokenOnly {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.interruptSpokenAudioAndMixWithOthers])
+            } else {
+                try session.setCategory(.playback, mode: .default, options: [])
+            }
             try session.setActive(true)
+            // Keep continuous silent playback alive across the escalation and spawn a brief overlapping player
+            // so CoreAudio asserts the new route immediately and does not suspend us while paused.
+            startSilentKeepAliveIfNeeded()
+            triggerSilentAudioPulse()
             holdingExclusiveInterrupt = true
             everSawExternalAudio = true
+            return true
         } catch {
-            configurePassiveKeepAliveSession()
+            return false
+        }
+    }
+
+    private func reportBackgroundInterruptBlocked() {
+        holdingExclusiveInterrupt = false
+        controlHint = "iOS 后台限制无法暂停第三方音频，请将本 App 切到前台"
+        controlHintExpiresAt = iosNowMillis() + 6000
+        configurePassiveKeepAliveSession()
+        pollAndEmit()
+    }
+
+    private func interruptExternalAudioToPause() {
+        controlHint = nil
+        let usedExclusive = activateExclusivePlayback(spokenOnly: false)
+        if !usedExclusive {
+            if !activateExclusivePlayback(spokenOnly: true) {
+                reportBackgroundInterruptBlocked()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                guard let self, self.holdingExclusiveInterrupt else { return }
+                if self.isOtherAudioCurrentlyPlaying() {
+                    self.reportBackgroundInterruptBlocked()
+                } else {
+                    self.pollAndEmit()
+                }
+            }
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            guard let self, self.holdingExclusiveInterrupt else { return }
+            if !self.isOtherAudioCurrentlyPlaying() {
+                self.pollAndEmit()
+                return
+            }
+            // Retry with spoken-audio duck/interrupt policy (targets audiobook/podcast apps such as Ximalaya).
+            guard self.activateExclusivePlayback(spokenOnly: true) else {
+                self.reportBackgroundInterruptBlocked()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                guard let self, self.holdingExclusiveInterrupt else { return }
+                if self.isOtherAudioCurrentlyPlaying() {
+                    self.reportBackgroundInterruptBlocked()
+                } else {
+                    self.pollAndEmit()
+                }
+            }
         }
     }
 
     private func releaseInterruptToResumeExternalAudio() {
+        controlHint = nil
+        pulsePlayer?.stop()
+        pulsePlayer = nil
         silentKeepAlivePlayer?.stop()
         let session = AVAudioSession.sharedInstance()
         do {
@@ -556,6 +685,7 @@ final class MediaRemoteBridge: ObservableObject {
                 guard let self else { return }
                 let changed = (state.isPlaying != self.localPlayer.isPlaying
                                || state.title != self.localPlayer.title
+                               || state.artist != self.localPlayer.artist
                                || state.appName != self.localPlayer.appName)
                 self.localPlayer = state
                 if changed {
@@ -583,6 +713,10 @@ final class MediaRemoteBridge: ObservableObject {
         uiTimer?.invalidate()
         uiTimer = nil
         guard started, active else { return }
+        mediaController.ensureKeepAliveOnForeground()
+        if httpListener == nil {
+            startHTTPServer(startingPort: Int(Self.defaultPort))
+        }
         uiTick = iosNowMillis()
         mediaController.pollAndEmit()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -936,7 +1070,13 @@ final class MediaRemoteBridge: ObservableObject {
                 if case .failed = state {
                     listener?.cancel()
                     Task { @MainActor [weak self] in
-                        self?.startHTTPServer(startingPort: startingPort + 1)
+                        guard let self else { return }
+                        self.httpListener = nil
+                        let nextPort = startingPort < Int(Self.defaultPort) + 4 ? startingPort + 1 : Int(Self.defaultPort)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                            guard let self, self.started, self.httpListener == nil else { return }
+                            self.startHTTPServer(startingPort: nextPort)
+                        }
                     }
                 } else if case .ready = state {
                     Task { @MainActor [weak self] in self?.httpPort = startingPort }
@@ -1122,7 +1262,7 @@ final class MediaRemoteBridge: ObservableObject {
     }
 
     private func executeIncomingCommand(_ cmd: IOSCommandPacket) {
-        guard !cmd.cmdId.isEmpty, cmd.ts >= startupMs - 5000 else { return }
+        guard !cmd.cmdId.isEmpty else { return }
         guard cmd.targetDeviceId.isEmpty || cmd.targetDeviceId == deviceId else { return }
         guard !executedCmdIds.contains(cmd.cmdId) else { return }
         executedCmdIds.insert(cmd.cmdId)

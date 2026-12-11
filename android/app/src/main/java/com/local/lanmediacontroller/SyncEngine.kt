@@ -604,7 +604,7 @@ object SyncEngine {
     }
 
     private fun executeIncomingCommand(cmd: CommandPacket) {
-        if (cmd.cmdId.isEmpty() || cmd.ts < startupMs - 5000) return
+        if (cmd.cmdId.isEmpty()) return
         if (cmd.targetDeviceId.isNotEmpty() && cmd.targetDeviceId != deviceId) return
         if (!executedCmdIds.add(cmd.cmdId)) return
 
