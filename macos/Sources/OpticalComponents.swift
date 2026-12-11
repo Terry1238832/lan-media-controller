@@ -169,13 +169,13 @@ struct VinylTurntableView: View {
                 // Terracotta / Warm-Stone Paper Record Label
                 Circle()
                     .fill(
-                        Group {
-                            if isPlaying {
-                                OpticalTheme.terracottaGradient
-                            } else {
-                                Color(red: 0.776, green: 0.741, blue: 0.690)
-                            }
-                        }
+                        isPlaying
+                            ? OpticalTheme.terracottaGradient
+                            : LinearGradient(
+                                colors: [Color(red: 0.796, green: 0.761, blue: 0.710), Color(red: 0.737, green: 0.698, blue: 0.643)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                     )
                     .frame(width: 24, height: 24)
 

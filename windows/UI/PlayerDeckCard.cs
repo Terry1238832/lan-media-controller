@@ -110,19 +110,6 @@ internal sealed class PlayerDeckCard
         heroGrid.Children.Add(_turntable);
         heroGrid.Children.Add(infoCol);
 
-        // Control 1: Precision Warm Vernier Scrubber
-        _scrubber = new VernierScrubber { Margin = new Thickness(0, 0, 0, 3) };
-        _scrubber.PreviewValueChanged += val =>
-        {
-            _posText.Text = ProtocolJson.FormatSeconds(val);
-            _posText.Foreground = OpticalTheme.Brush(OpticalTheme.TerracottaHex);
-        };
-        _scrubber.SeekCommitted += val =>
-        {
-            _posText.Foreground = OpticalTheme.Brush(_lastPlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
-            onCommand("seek", val);
-        };
-
         _posText = new TextBlock
         {
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),
@@ -136,6 +123,19 @@ internal sealed class PlayerDeckCard
             FontSize = 11.5,
             Foreground = OpticalTheme.Brush(OpticalTheme.InkMutedHex),
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+        };
+
+        // Control 1: Precision Warm Vernier Scrubber
+        _scrubber = new VernierScrubber { Margin = new Thickness(0, 0, 0, 3) };
+        _scrubber.PreviewValueChanged += val =>
+        {
+            _posText.Text = ProtocolJson.FormatSeconds(val);
+            _posText.Foreground = OpticalTheme.Brush(OpticalTheme.TerracottaHex);
+        };
+        _scrubber.SeekCommitted += val =>
+        {
+            _posText.Foreground = OpticalTheme.Brush(_lastPlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
+            onCommand("seek", val);
         };
         var timeGrid = new Grid { Margin = new Thickness(2, 0, 2, 15) };
         timeGrid.Children.Add(_posText);
