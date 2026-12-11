@@ -19,6 +19,9 @@ public partial class MainWindow : Window
     private bool _engineStarted;
     private bool _isVisualSuspended;
     private double _scanAngle;
+    private bool _drawerOpen;
+    private double _drawerProgress;
+    private double _drawerTargetHeight = 250.0;
 
     public MainWindow(bool startMinimized = false)
     {
@@ -131,6 +134,17 @@ public partial class MainWindow : Window
             ScanIconRotate.Angle = _scanAngle;
         }
 
+        // Smooth interruption-safe 60fps damped reveal/collapse for Preferences Drawer
+        double targetDrawer = _drawerOpen ? 1.0 : 0.0;
+        double drawerDiff = targetDrawer - _drawerProgress;
+        if (Math.Abs(drawerDiff) > 0.002)
+        {
+            _drawerProgress += drawerDiff * (1.0 - Math.Exp(-13.5 * dt));
+            if (Math.Abs(targetDrawer - _drawerProgress) <= 0.002)
+                _drawerProgress = targetDrawer;
+            ApplyDrawerVisual(_drawerProgress);
+        }
+
         foreach (var card in _cards.Values)
             card.StepForegroundFrame(timeSec, dt);
     }
@@ -195,10 +209,43 @@ public partial class MainWindow : Window
 
     private void SettingsToggleBtn_Click(object sender, RoutedEventArgs e)
     {
-        bool open = PreferencesDrawer.Visibility != Visibility.Visible;
-        PreferencesDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SettingsToggleBtn.BorderBrush = OpticalTheme.Brush(open ? OpticalTheme.TerracottaHex : "#DCD3C3");
-        SettingsIconPath.Stroke = OpticalTheme.Brush(open ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
+        _drawerOpen = !_drawerOpen;
+        if (_drawerOpen)
+        {
+            double availW = Math.Max(320.0, ActualWidth - 44.0);
+            PreferencesDrawer.Measure(new System.Windows.Size(availW, double.PositiveInfinity));
+            _drawerTargetHeight = Math.Max(220.0, PreferencesDrawer.DesiredSize.Height);
+        }
+
+        SettingsToggleBtn.BorderBrush = OpticalTheme.Brush(_drawerOpen ? OpticalTheme.TerracottaHex : "#DCD3C3");
+        SettingsIconPath.Stroke = OpticalTheme.Brush(_drawerOpen ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
+
+        if (_motionHost.CurrentTier != RenderTier.ForegroundActive)
+        {
+            _drawerProgress = _drawerOpen ? 1.0 : 0.0;
+            ApplyDrawerVisual(_drawerProgress);
+        }
+    }
+
+    private void ApplyDrawerVisual(double progress)
+    {
+        double p = Math.Clamp(progress, 0.0, 1.0);
+        if (p >= 0.995 && _drawerOpen)
+        {
+            PreferencesDrawerHost.ClipToBounds = false;
+            PreferencesDrawerHost.Height = double.NaN;
+            PreferencesDrawerHost.Opacity = 1.0;
+            PreferencesDrawerSlide.Y = 0.0;
+            PreferencesDrawerHost.IsHitTestVisible = true;
+        }
+        else
+        {
+            PreferencesDrawerHost.ClipToBounds = true;
+            PreferencesDrawerHost.Height = p * _drawerTargetHeight;
+            PreferencesDrawerHost.Opacity = Math.Clamp((p - 0.06) / 0.94, 0.0, 1.0);
+            PreferencesDrawerSlide.Y = -10.0 * (1.0 - p);
+            PreferencesDrawerHost.IsHitTestVisible = p > 0.85;
+        }
     }
 
     private void SaveNameBtn_Click(object sender, RoutedEventArgs e)

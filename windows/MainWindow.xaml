@@ -15,8 +15,92 @@
         TextOptions.TextRenderingMode="ClearType"
         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI">
     <Window.Resources>
-        <!-- Circular Tactile Warm-Ivory Keycap Icon Button -->
+        <!-- Sleek Minimal Floating Warm-Sand ScrollBar (NO Win32 arrows, NO ugly grey bar!) -->
+        <Style x:Key="WarmScrollThumbStyle" TargetType="Thumb">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="thumbBar"
+                                Width="5"
+                                CornerRadius="2.5"
+                                Background="#CFC5B4"
+                                Opacity="0.65"
+                                HorizontalAlignment="Right"
+                                Margin="0,4,2,4"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="thumbBar" Property="Background" Value="#B4A690"/>
+                                <Setter TargetName="thumbBar" Property="Opacity" Value="0.95"/>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="thumbBar" Property="Background" Value="#D9653B"/>
+                                <Setter TargetName="thumbBar" Property="Opacity" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmMinimalScrollBarStyle" TargetType="ScrollBar">
+            <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="MinWidth" Value="9"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" IsTabStop="False"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" IsTabStop="False"/>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource WarmScrollThumbStyle}"/>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Overlay ScrollViewer so content NEVER shifts sideways when scrollbar appears -->
+        <Style x:Key="WarmOverlayScrollViewerStyle" TargetType="ScrollViewer">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollViewer">
+                        <Grid>
+                            <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                                    Content="{TemplateBinding Content}"
+                                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                    CanContentScroll="{TemplateBinding CanContentScroll}"
+                                                    CanHorizontallyScroll="False"
+                                                    CanVerticallyScroll="True"/>
+                            <ScrollBar x:Name="PART_VerticalScrollBar"
+                                       Style="{StaticResource WarmMinimalScrollBarStyle}"
+                                       Orientation="Vertical"
+                                       HorizontalAlignment="Right"
+                                       Margin="0,6,2,6"
+                                       Value="{TemplateBinding VerticalOffset}"
+                                       Maximum="{TemplateBinding ScrollableHeight}"
+                                       ViewportSize="{TemplateBinding ViewportHeight}"
+                                       Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Circular Tactile Warm-Ivory Keycap Icon Button (NO dotted focus box!) -->
         <Style x:Key="CircularKeycapButtonStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Width" Value="38"/>
             <Setter Property="Height" Value="38"/>
             <Setter Property="Background" Value="#FFFDF8"/>
@@ -61,6 +145,7 @@
 
         <!-- Tactile Oat-Linen 3D Keycap Button (Prev / Next / Save) -->
         <Style x:Key="OatKeycapButtonStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Height" Value="43"/>
             <Setter Property="Foreground" Value="#1C1917"/>
             <Setter Property="BorderBrush" Value="#D6CCBA"/>
@@ -114,6 +199,7 @@
 
         <!-- Hero Tactile 3D Keycap Actuator (Play / Pause / Connect) -->
         <Style x:Key="HeroKeycapButtonStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Height" Value="43"/>
             <Setter Property="Foreground" Value="#FFFDF8"/>
             <Setter Property="Background" Value="#1E1B18"/>
@@ -158,6 +244,7 @@
 
         <!-- Recessed Warm Linen Input Well -->
         <Style x:Key="WarmInputStyle" TargetType="TextBox">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Background" Value="#EFE9DD"/>
             <Setter Property="Foreground" Value="#1C1917"/>
             <Setter Property="CaretBrush" Value="#D9653B"/>
@@ -187,8 +274,9 @@
             </Setter>
         </Style>
 
-        <!-- Warm Terracotta Tactile Toggle Switch -->
+        <!-- Warm Terracotta Tactile Toggle Switch (NO dotted focus box!) -->
         <Style x:Key="WarmToggleCheckBoxStyle" TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Foreground" Value="#635C52"/>
             <Setter Property="FontSize" Value="12.5"/>
@@ -223,7 +311,9 @@
         </Style>
     </Window.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer Style="{StaticResource WarmOverlayScrollViewerStyle}"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="22,18,22,26">
             <!-- Slim Listening Room Header -->
             <Grid Margin="2,0,2,18">
@@ -265,7 +355,6 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="ScanBtn" Style="{StaticResource CircularKeycapButtonStyle}"
                             ToolTip="扫描附近局域网设备" Margin="0,0,8,0" Click="ScanBtn_Click">
-                        <!-- Fixed 16x16 coordinate canvas (NO bounding-box Stretch shift!): exact center = (8, 8) -->
                         <Canvas Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
                             <Canvas.RenderTransform>
                                 <RotateTransform x:Name="ScanIconRotate" Angle="0"/>
@@ -289,48 +378,58 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Collapsible Warm Linen Preferences Drawer -->
-            <Border x:Name="PreferencesDrawer" Visibility="Collapsed"
-                    Background="#FFFDF8" BorderBrush="#E2DACB" BorderThickness="1"
-                    CornerRadius="18" Padding="18" Margin="0,0,0,16">
-                <Border.Effect>
-                    <DropShadowEffect Color="#2A2118" BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.06"/>
-                </Border.Effect>
-                <StackPanel>
-                    <TextBlock Text="本机名称" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
-                    <Grid Margin="0,0,0,14">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="DeviceNameBox" Style="{StaticResource WarmInputStyle}" MaxLength="24" Margin="0,0,8,0"/>
-                        <Button Grid.Column="1" Content="保存" Style="{StaticResource OatKeycapButtonStyle}"
-                                Height="37" Padding="16,0" Click="SaveNameBtn_Click"/>
-                    </Grid>
+            <!-- Smooth 60fps Spring-Animated Collapsible Preferences Drawer Host -->
+            <Grid x:Name="PreferencesDrawerHost"
+                  Height="0"
+                  Opacity="0"
+                  ClipToBounds="True"
+                  IsHitTestVisible="False">
+                <Border x:Name="PreferencesDrawer"
+                        Background="#FFFDF8" BorderBrush="#E2DACB" BorderThickness="1"
+                        CornerRadius="18" Padding="18" Margin="0,0,0,16"
+                        VerticalAlignment="Top">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="PreferencesDrawerSlide" Y="-10"/>
+                    </Border.RenderTransform>
+                    <Border.Effect>
+                        <DropShadowEffect Color="#2A2118" BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.06"/>
+                    </Border.Effect>
+                    <StackPanel>
+                        <TextBlock Text="本机名称" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="DeviceNameBox" Style="{StaticResource WarmInputStyle}" MaxLength="24" Margin="0,0,8,0"/>
+                            <Button Grid.Column="1" Content="保存" Style="{StaticResource OatKeycapButtonStyle}"
+                                    Height="37" Padding="16,0" Click="SaveNameBtn_Click"/>
+                        </Grid>
 
-                    <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
+                        <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
 
-                    <CheckBox x:Name="AutoStartCheck" Content="开机静默自启（隐入系统托盘，零动画占用）"
-                              Style="{StaticResource WarmToggleCheckBoxStyle}"
-                              Margin="0,0,0,12" Click="AutoStartCheck_Click"/>
+                        <CheckBox x:Name="AutoStartCheck" Content="开机静默自启（隐入系统托盘，零动画占用）"
+                                  Style="{StaticResource WarmToggleCheckBoxStyle}"
+                                  Margin="0,0,0,12" Click="AutoStartCheck_Click"/>
 
-                    <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
+                        <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
 
-                    <TextBlock Text="手动直连同局域网 IP" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBox x:Name="ManualIpBox" Style="{StaticResource WarmInputStyle}"
-                                 FontFamily="Consolas" FontSize="12.5" Margin="0,0,8,0"
-                                 ToolTip="例如 10.0.0.149"/>
-                        <Button Grid.Column="1" x:Name="ConnectIpBtn" Content="直连"
-                                Style="{StaticResource HeroKeycapButtonStyle}"
-                                Background="#D9653B" BorderBrush="#A6401D" Height="37" Padding="18,0" Click="ConnectIpBtn_Click"/>
-                    </Grid>
-                </StackPanel>
-            </Border>
+                        <TextBlock Text="手动直连同局域网 IP" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ManualIpBox" Style="{StaticResource WarmInputStyle}"
+                                     FontFamily="Consolas" FontSize="12.5" Margin="0,0,8,0"
+                                     ToolTip="例如 10.0.0.149"/>
+                            <Button Grid.Column="1" x:Name="ConnectIpBtn" Content="直连"
+                                    Style="{StaticResource HeroKeycapButtonStyle}"
+                                    Background="#D9653B" BorderBrush="#A6401D" Height="37" Padding="18,0" Click="ConnectIpBtn_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
 
             <!-- Sculpted Turntable Decks (Unmounted automatically when minimized/hidden!) -->
             <StackPanel x:Name="PlayersContainer"/>

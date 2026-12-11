@@ -1,5 +1,8 @@
 package com.local.lanmediacontroller
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -15,6 +18,7 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -55,6 +59,8 @@ class MainActivity : Activity() {
     private var choreographerRunning = false
     private var lastFrameNanos = 0L
     private var scanAngleDeg = 0f
+    private var drawerOpen = false
+    private var drawerAnimator: ValueAnimator? = null
 
     private val syncListener: () -> Unit = {
         mainHandler.post {
@@ -167,6 +173,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         isForegroundResumed = false
+        drawerAnimator?.cancel()
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         choreographerRunning = false
         mainHandler.removeCallbacks(ticker)
@@ -280,10 +287,7 @@ class MainActivity : Activity() {
             addView(settingsIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER).apply { bottomMargin = dp(1) })
             OpticalTheme.attachKeycapPress(this)
             setOnClickListener {
-                val open = preferencesDrawer.visibility != View.VISIBLE
-                preferencesDrawer.visibility = if (open) View.VISIBLE else View.GONE
-                background = OpticalTheme.circularKeycapDrawable(this@MainActivity, open)
-                settingsIcon.setTint(Color.parseColor(if (open) OpticalTheme.TERRACOTTA else OpticalTheme.INK_PRIMARY))
+                togglePreferencesDrawer()
             }
         }
         header.addView(settingsBtnWrap)
@@ -466,6 +470,77 @@ class MainActivity : Activity() {
         root.addView(playersContainer)
 
         setContentView(scroll)
+    }
+
+    private fun togglePreferencesDrawer() {
+        drawerOpen = !drawerOpen
+        settingsBtnWrap.background = OpticalTheme.circularKeycapDrawable(this, drawerOpen)
+        settingsIcon.setTint(Color.parseColor(if (drawerOpen) OpticalTheme.TERRACOTTA else OpticalTheme.INK_PRIMARY))
+
+        drawerAnimator?.cancel()
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(
+            max(1, (preferencesDrawer.parent as? View)?.width?.minus(dp(36)) ?: resources.displayMetrics.widthPixels - dp(36)),
+            View.MeasureSpec.EXACTLY
+        )
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        preferencesDrawer.measure(widthSpec, heightSpec)
+        val targetH = max(1, preferencesDrawer.measuredHeight)
+
+        if (drawerOpen) {
+            val startH = if (preferencesDrawer.visibility == View.VISIBLE) max(0, preferencesDrawer.height) else 0
+            preferencesDrawer.visibility = View.VISIBLE
+            preferencesDrawer.layoutParams.height = startH
+            preferencesDrawer.alpha = startH.toFloat() / targetH
+            preferencesDrawer.translationY = -dpf(8f) * (1f - startH.toFloat() / targetH)
+            preferencesDrawer.requestLayout()
+
+            drawerAnimator = ValueAnimator.ofInt(startH, targetH).apply {
+                duration = 250L
+                interpolator = DecelerateInterpolator(2.4f)
+                addUpdateListener { anim ->
+                    val h = anim.animatedValue as Int
+                    val p = (h.toFloat() / targetH).coerceIn(0f, 1f)
+                    preferencesDrawer.layoutParams.height = h
+                    preferencesDrawer.alpha = p
+                    preferencesDrawer.translationY = -dpf(8f) * (1f - p)
+                    preferencesDrawer.requestLayout()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (drawerOpen) {
+                            preferencesDrawer.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                            preferencesDrawer.alpha = 1f
+                            preferencesDrawer.translationY = 0f
+                            preferencesDrawer.requestLayout()
+                        }
+                    }
+                })
+                start()
+            }
+        } else {
+            val startH = max(0, preferencesDrawer.height)
+            drawerAnimator = ValueAnimator.ofInt(startH, 0).apply {
+                duration = 200L
+                interpolator = DecelerateInterpolator(2.2f)
+                addUpdateListener { anim ->
+                    val h = anim.animatedValue as Int
+                    val p = if (targetH > 0) (h.toFloat() / targetH).coerceIn(0f, 1f) else 0f
+                    preferencesDrawer.layoutParams.height = h
+                    preferencesDrawer.alpha = p
+                    preferencesDrawer.translationY = -dpf(8f) * (1f - p)
+                    preferencesDrawer.requestLayout()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!drawerOpen) {
+                            preferencesDrawer.visibility = View.GONE
+                            preferencesDrawer.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                        }
+                    }
+                })
+                start()
+            }
+        }
     }
 
     private fun refreshUI() {

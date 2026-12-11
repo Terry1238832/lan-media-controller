@@ -91,16 +91,16 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v3.3.0-macOS.dmg
+            dist/LanMediaController-v3.3.1-macOS.dmg
 
-          hdiutil verify dist/LanMediaController-v3.3.0-macOS.dmg
-          ls -lh dist/LanMediaController-v3.3.0-macOS.dmg
+          hdiutil verify dist/LanMediaController-v3.3.1-macOS.dmg
+          ls -lh dist/LanMediaController-v3.3.1-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v3.3.0-macOS.dmg
+          path: dist/LanMediaController-v3.3.1-macOS.dmg
 
       - name: Verify iOS Xcode Project Compiles (iphoneos)
         run: |
@@ -138,14 +138,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.3.0-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v3.3.0-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.3.1-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v3.3.1-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v3.3.0-Windows-Portable.exe
+          path: dist/LanMediaController-v3.3.1-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -183,14 +183,14 @@ jobs:
           gradle -p android assembleRelease --no-daemon
 
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.3.0-Android.apk
-          ls -lh dist/LanMediaController-v3.3.0-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.3.1-Android.apk
+          ls -lh dist/LanMediaController-v3.3.1-Android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/LanMediaController-v3.3.0-Android.apk
+          path: dist/LanMediaController-v3.3.1-Android.apk
 
   publish-release:
     name: Publish GitHub Pre-release
@@ -203,44 +203,37 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v3.3.0-alpha.1
+      - name: Create or update Pre-release v3.3.1-alpha.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v3.3.0-alpha.1"
+          TAG="v3.3.1-alpha.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.3.0-alpha.1（黑胶聆听室 · Warm Listening Room）
+          ## 四端局域网媒体控制器 v3.3.1-alpha.1（黑胶聆听室 · 细节打磨版）
 
-          参考 `VoltAgent/awesome-design-md` 精选创意设计体系（Anthropic 暖象牙纸面、Oura 杂志衬线排版、PostHog 实体键帽质感）打造：
-
-          - **全新「黑胶唱盘」应用图标（彻底告别蓝圆播放键，四端同步更新 + 文件名带版本号避开 Windows 图标缓存）**：
-            - 暖象牙超椭圆底座 + 带高光斜纹与微沟槽的哑光黑胶唱片 + 陶土红唱片标 + 金属唱臂 + 右下角鼠尾草绿在线指示灯；
-          - **全新创意「黑胶聆听室」界面**：
-            - 每台设备卡片左侧自带**实时旋转黑胶唱盘与自动落针唱臂**（播放时唱臂弹簧平滑落针、黑胶 60fps 匀速旋转；暂停时唱臂收回停靠）；
-            - 暖象牙纸面 `#F4EFE6` + 杂志衬线歌名排版 + 陶土红精密游标刻度进度条 + 实体 3D 键帽按压下沉手感；
-          - **彻底修复刷新图标居中对齐**：
-            - 改为固定 `16×16` 坐标系内的 180° 完全中心对称双弧刷新矢量，静止完全居中、扫描旋转零晃动；
-          - **严格前后台性能隔离**：
-            - 仅在前台激活时运行 60fps 唱盘旋转、唱臂阻尼与游标动效；窗口最小化/切后台/隐入托盘或菜单栏后立即取消所有帧循环并卸载视图层，保持极低后台占用。
+          针对 Windows 实机反馈的 3 处交互细节精准打磨：
+          - **彻底清除按钮老式虚线焦点框**：所有圆形键帽、播放控制键、开关均设置 `FocusVisualStyle="{x:Null}"`，点击后干净利落无黑框；
+          - **替换默认灰色老式滚动条**：Windows 改为 5px 暖沙色悬浮胶囊细滚动条（无上下箭头、不挤压主体卡片宽度）；
+          - **丝滑阻尼展开设置抽屉**：Windows（60fps 前台指数阻尼弹簧）与 Android（减速高度+透明度+位移过渡）均支持平滑展开与收起，连点可无跳变折返。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.3.0-alpha.1 (黑胶聆听室 · 旋转唱盘与新图标)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.3.1-alpha.1 (黑胶聆听室 · 细节打磨版)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v3.3.0-macOS.dmg \
-              release-assets/LanMediaController-v3.3.0-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.3.0-Android.apk \
+              release-assets/LanMediaController-v3.3.1-macOS.dmg \
+              release-assets/LanMediaController-v3.3.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.3.1-Android.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v3.3.0-macOS.dmg \
-              release-assets/LanMediaController-v3.3.0-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.3.0-Android.apk \
+              release-assets/LanMediaController-v3.3.1-macOS.dmg \
+              release-assets/LanMediaController-v3.3.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.3.1-Android.apk \
               --repo "${{ github.repository }}" \
-              --title "v3.3.0-alpha.1 (黑胶聆听室 · 旋转唱盘与新图标)" \
+              --title "v3.3.1-alpha.1 (黑胶聆听室 · 细节打磨版)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi
