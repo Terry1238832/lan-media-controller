@@ -45,6 +45,8 @@ internal sealed class PlayerDeckCard
     private string? _userSelectedSourceId;
     private string _lastSourceBarSignature = "";
     private bool _isPlayingVisual;
+    private long _lastDisplayedPosSec = -1;
+    private long _lastDisplayedDurSec = -1;
 
     public PlayerDeckCard(Style oatKeycapStyle, Style heroKeycapStyle, Action<string, double, string> onCommand)
     {
@@ -152,6 +154,7 @@ internal sealed class PlayerDeckCard
         _scrubber = new VernierScrubber { Margin = new Thickness(0, 0, 0, 3) };
         _scrubber.PreviewValueChanged += val =>
         {
+            _lastDisplayedPosSec = -1;
             _posText.Text = ProtocolJson.FormatSeconds(val);
             _posText.Foreground = OpticalTheme.Brush(OpticalTheme.TerracottaHex);
         };
@@ -458,13 +461,35 @@ internal sealed class PlayerDeckCard
         var maxDur = Math.Max(1.0, _activePlayer.Duration > 0 ? _activePlayer.Duration : 300.0);
         var pos = Math.Min(maxDur, _activePlayer.LivePosition(nowMs));
         _scrubber.SetTargetState(pos, maxDur, _activePlayer.IsPlaying, snapImmediately);
-        _posText.Text = ProtocolJson.FormatSeconds(pos);
+        var posSec = (long)Math.Floor(Math.Max(0, pos));
+        if (posSec != _lastDisplayedPosSec)
+        {
+            _lastDisplayedPosSec = posSec;
+            _posText.Text = ProtocolJson.FormatSeconds(pos);
+        }
         _posText.Foreground = OpticalTheme.Brush(_activePlayer.IsPlaying ? OpticalTheme.TerracottaHex : OpticalTheme.InkSecondaryHex);
-        _durText.Text = _activePlayer.Duration > 0 ? ProtocolJson.FormatSeconds(_activePlayer.Duration) : "--:--";
+        var durSec = _activePlayer.Duration > 0 ? (long)Math.Floor(_activePlayer.Duration) : -2L;
+        if (durSec != _lastDisplayedDurSec)
+        {
+            _lastDisplayedDurSec = durSec;
+            _durText.Text = _activePlayer.Duration > 0 ? ProtocolJson.FormatSeconds(_activePlayer.Duration) : "--:--";
+        }
     }
 
     public void StepForegroundFrame(double timeSec, double dt)
     {
+        if (_activePlayer.IsPlaying && !_scrubber.IsDragging)
+        {
+            var maxDur = Math.Max(1.0, _activePlayer.Duration > 0 ? _activePlayer.Duration : 300.0);
+            var pos = Math.Min(maxDur, _activePlayer.LivePosition(ProtocolJson.NowMillis()));
+            _scrubber.SetTargetState(pos, maxDur, true, false);
+            var posSec = (long)Math.Floor(Math.Max(0, pos));
+            if (posSec != _lastDisplayedPosSec)
+            {
+                _lastDisplayedPosSec = posSec;
+                _posText.Text = ProtocolJson.FormatSeconds(pos);
+            }
+        }
         _turntable.StepFrame(timeSec, dt);
         _scrubber.StepFrame(timeSec, dt);
 

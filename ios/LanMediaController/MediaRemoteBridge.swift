@@ -585,13 +585,15 @@ final class MediaRemoteBridge: ObservableObject {
         guard started, active else { return }
         uiTick = iosNowMillis()
         mediaController.pollAndEmit()
-        uiTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.uiTick = iosNowMillis()
                 self.mediaController.pollAndEmit()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        uiTimer = timer
     }
 
     func saveDeviceName(_ name: String) {
@@ -1016,6 +1018,39 @@ final class MediaRemoteBridge: ObservableObject {
 
     // MARK: - Unified Ingestion
 
+    private func findPreviousSource(_ incoming: IOSPlayerState, in existing: IOSDeviceRecord?) -> IOSPlayerState? {
+        guard let existing else { return nil }
+        let key = incoming.effectiveSourceId
+        if let matched = existing.sources.first(where: { $0.effectiveSourceId == key }) {
+            return matched
+        }
+        return existing.player.effectiveSourceId == key ? existing.player : nil
+    }
+
+    /// Re-anchor remote timestamps from the sender's wall clock into the local wall clock
+    /// so cross-device clock skew never freezes interpolation or makes seconds skip by 2.
+    private func reanchorPlayer(_ incoming: IOSPlayerState, previous: IOSPlayerState?, senderTs: Int64, receivedAt: Int64) -> IOSPlayerState {
+        var out = incoming
+        let senderRef = senderTs > 0 ? senderTs : incoming.updatedAt
+        let posAtSend = incoming.livePosition(nowMs: senderRef)
+        out.position = posAtSend
+        out.updatedAt = receivedAt
+
+        if let prev = previous,
+           out.isPlaying, prev.isPlaying,
+           out.effectiveSourceId == prev.effectiveSourceId,
+           out.title == prev.title,
+           out.artist == prev.artist,
+           abs(out.duration - prev.duration) < 0.5 {
+            let expected = prev.livePosition(nowMs: receivedAt)
+            if abs(posAtSend - expected) < 1.0 {
+                out.position = prev.position
+                out.updatedAt = prev.updatedAt
+            }
+        }
+        return out
+    }
+
     private func ingestAnnouncement(data: Data, senderIP: String, replyIfAnnounce: Bool) -> String? {
         guard let pkt = try? JSONDecoder().decode(IOSDeviceAnnouncement.self, from: data) else { return nil }
         guard !pkt.deviceId.isEmpty && pkt.deviceId != deviceId else { return nil }
@@ -1038,6 +1073,10 @@ final class MediaRemoteBridge: ObservableObject {
         let isNew = peersById[pkt.deviceId] == nil
         if let existing = peersById[pkt.deviceId] {
             if pkt.ts > 0 && pkt.ts < existing.lastPacketTs { return pkt.deviceId }
+            let anchoredPlayer = reanchorPlayer(pkt.player, previous: findPreviousSource(pkt.player, in: existing) ?? existing.player, senderTs: pkt.ts, receivedAt: now)
+            let anchoredSources = (pkt.sources ?? []).map { src in
+                reanchorPlayer(src, previous: findPreviousSource(src, in: existing), senderTs: pkt.ts, receivedAt: now)
+            }
             peersById[pkt.deviceId] = IOSDeviceRecord(
                 id: pkt.deviceId,
                 alias: pkt.alias.isEmpty ? existing.alias : pkt.alias,
@@ -1048,10 +1087,14 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player,
-                sources: pkt.sources ?? []
+                player: anchoredPlayer,
+                sources: anchoredSources
             )
         } else {
+            let anchoredPlayer = reanchorPlayer(pkt.player, previous: nil, senderTs: pkt.ts, receivedAt: now)
+            let anchoredSources = (pkt.sources ?? []).map { src in
+                reanchorPlayer(src, previous: nil, senderTs: pkt.ts, receivedAt: now)
+            }
             peersById[pkt.deviceId] = IOSDeviceRecord(
                 id: pkt.deviceId,
                 alias: pkt.alias.isEmpty ? "设备" : pkt.alias,
@@ -1062,8 +1105,8 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
-                player: pkt.player,
-                sources: pkt.sources ?? []
+                player: anchoredPlayer,
+                sources: anchoredSources
             )
         }
         publishSortedPeers()

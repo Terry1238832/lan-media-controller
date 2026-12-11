@@ -356,7 +356,7 @@ struct VernierDeckScrubber: View {
                 .position(x: thumbX, y: 22)
                 .animation(.spring(response: 0.24, dampingFraction: 0.74), value: isDragging)
                 .animation(.spring(response: 0.24, dampingFraction: 0.74), value: isHovering)
-                .animation(isDragging ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: ratio)
+                .animation((isDragging || isPlaying) ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: ratio)
                 .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
@@ -415,15 +415,16 @@ struct AudioDeckCard: View {
 
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !shouldRunTimeline)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            deckBody(time: t, player: current)
+            let frameNowMs = shouldRunTimeline ? Int64(timeline.date.timeIntervalSince1970 * 1000) : nowMs
+            deckBody(time: t, frameNowMs: frameNowMs, player: current)
         }
     }
 
-    private func deckBody(time: Double, player: PlayerState) -> some View {
+    private func deckBody(time: Double, frameNowMs: Int64, player: PlayerState) -> some View {
         let list = effectiveSources
         let activeKey = player.effectiveSourceId
         let maxDur = max(1.0, player.duration > 0 ? player.duration : 300.0)
-        let displayedPos = isDragging ? dragValue : min(maxDur, player.livePosition(nowMs: nowMs))
+        let displayedPos = isDragging ? dragValue : min(maxDur, player.livePosition(nowMs: frameNowMs))
         let breath = (player.isPlaying && animationsActive)
             ? (0.5 + 0.5 * sin(time * (2.0 * Double.pi / 5.0)))
             : 0.0
@@ -525,7 +526,7 @@ struct AudioDeckCard: View {
 
             // Control 1: Warm Terracotta Vernier Tape Scrubber
             VernierDeckScrubber(
-                value: min(maxDur, player.livePosition(nowMs: nowMs)),
+                value: min(maxDur, player.livePosition(nowMs: frameNowMs)),
                 maxValue: maxDur,
                 isPlaying: player.isPlaying,
                 animationsActive: animationsActive,

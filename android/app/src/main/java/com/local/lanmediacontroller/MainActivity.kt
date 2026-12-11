@@ -75,7 +75,8 @@ class MainActivity : Activity() {
             val now = System.currentTimeMillis()
             val snap = !isAnimationActive()
             for (card in cards.values) card.tickTimeline(now, snap)
-            mainHandler.postDelayed(this, 500)
+            val delayMs = if (cards.values.any { it.needsContinuousFrames() }) 250L else 1000L
+            mainHandler.postDelayed(this, delayMs)
         }
     }
 
@@ -616,6 +617,8 @@ class MainActivity : Activity() {
         private var lastPlayer = PlayerState()
         private var selectedSourceId: String? = null
         private var lastSourceBarSig: String = ""
+        private var lastDisplayedPosSec: Long = -1L
+        private var lastDisplayedDurSec: Long = -1L
 
         init {
             root = LinearLayout(this@MainActivity).apply {
@@ -720,6 +723,7 @@ class MainActivity : Activity() {
             scrubber = VernierDeckScrubber(
                 this@MainActivity,
                 onPreview = { sec ->
+                    lastDisplayedPosSec = -1L
                     posText.text = FormatUtil.formatSeconds(sec)
                     posText.setTextColor(Color.parseColor(OpticalTheme.TERRACOTTA))
                     syncChoreographer()
@@ -844,6 +848,17 @@ class MainActivity : Activity() {
 
         fun stepForegroundFrame(timeSec: Double, dt: Double): Boolean {
             if (!needsContinuousFrames()) return false
+            if (lastPlayer.isPlaying && !scrubber.isDragging) {
+                val nowMs = System.currentTimeMillis()
+                val maxDur = max(1.0, if (lastPlayer.duration > 0) lastPlayer.duration else 300.0)
+                val pos = min(maxDur, lastPlayer.livePosition(nowMs))
+                scrubber.setTargetState(pos, maxDur, true, false)
+                val sec = pos.toLong().coerceAtLeast(0L)
+                if (sec != lastDisplayedPosSec) {
+                    lastDisplayedPosSec = sec
+                    posText.text = FormatUtil.formatSeconds(pos)
+                }
+            }
             turntable.stepFrame(dt)
             scrubber.stepFrame(timeSec, dt)
             return true
@@ -966,9 +981,17 @@ class MainActivity : Activity() {
             val maxDur = max(1.0, if (lastPlayer.duration > 0) lastPlayer.duration else 300.0)
             val pos = min(maxDur, lastPlayer.livePosition(nowMs))
             scrubber.setTargetState(pos, maxDur, lastPlayer.isPlaying, snapImmediately)
-            posText.text = FormatUtil.formatSeconds(pos)
+            val posSec = pos.toLong().coerceAtLeast(0L)
+            if (posSec != lastDisplayedPosSec) {
+                lastDisplayedPosSec = posSec
+                posText.text = FormatUtil.formatSeconds(pos)
+            }
             posText.setTextColor(Color.parseColor(if (lastPlayer.isPlaying) OpticalTheme.TERRACOTTA else OpticalTheme.INK_SECONDARY))
-            durText.text = if (lastPlayer.duration > 0) FormatUtil.formatSeconds(lastPlayer.duration) else "--:--"
+            val durSec = if (lastPlayer.duration > 0) lastPlayer.duration.toLong() else -2L
+            if (durSec != lastDisplayedDurSec) {
+                lastDisplayedDurSec = durSec
+                durText.text = if (lastPlayer.duration > 0) FormatUtil.formatSeconds(lastPlayer.duration) else "--:--"
+            }
         }
     }
 }

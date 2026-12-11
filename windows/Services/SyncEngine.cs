@@ -635,6 +635,45 @@ public sealed class SyncEngine : IDisposable
 
     // ==================== Unified Ingestion ====================
 
+    private static string SourceKey(PlayerState p) =>
+        string.IsNullOrWhiteSpace(p.SourceId)
+            ? p.AppName.Trim().ToLowerInvariant()
+            : p.SourceId.Trim().ToLowerInvariant();
+
+    private static PlayerState? FindPreviousSource(PlayerState incoming, DeviceRecord? existing)
+    {
+        if (existing == null) return null;
+        var key = SourceKey(incoming);
+        var matched = existing.Sources.FirstOrDefault(s => SourceKey(s) == key);
+        if (matched != null) return matched;
+        return SourceKey(existing.Player) == key ? existing.Player : null;
+    }
+
+    private static PlayerState ReanchorPlayer(PlayerState incoming, PlayerState? previous, long senderTs, long receivedAt)
+    {
+        var copy = incoming.Clone();
+        var senderRef = senderTs > 0 ? senderTs : incoming.UpdatedAt;
+        var posAtSend = incoming.LivePosition(senderRef);
+        copy.Position = posAtSend;
+        copy.UpdatedAt = receivedAt;
+
+        if (previous != null
+            && copy.IsPlaying && previous.IsPlaying
+            && SourceKey(copy) == SourceKey(previous)
+            && copy.Title == previous.Title
+            && copy.Artist == previous.Artist
+            && Math.Abs(copy.Duration - previous.Duration) < 0.5)
+        {
+            var expected = previous.LivePosition(receivedAt);
+            if (Math.Abs(posAtSend - expected) < 1.0)
+            {
+                copy.Position = previous.Position;
+                copy.UpdatedAt = previous.UpdatedAt;
+            }
+        }
+        return copy;
+    }
+
     private string? IngestAnnouncementJson(string json, string senderIp, bool replyIfAnnounce)
     {
         try
@@ -664,9 +703,14 @@ public sealed class SyncEngine : IDisposable
             bool isNew = false;
             lock (_stateLock)
             {
+                var rawPlayer = pkt.Player ?? new PlayerState();
                 if (_nearbyPeers.TryGetValue(pkt.DeviceId, out var existing))
                 {
                     if (pkt.Ts > 0 && pkt.Ts < existing.LastPacketTs) return pkt.DeviceId;
+                    var anchoredPlayer = ReanchorPlayer(rawPlayer, FindPreviousSource(rawPlayer, existing) ?? existing.Player, pkt.Ts, now);
+                    var anchoredSources = (pkt.Sources != null && pkt.Sources.Count > 0)
+                        ? pkt.Sources.Select(s => ReanchorPlayer(s, FindPreviousSource(s, existing), pkt.Ts, now)).ToList()
+                        : new List<PlayerState>();
                     existing.Alias = string.IsNullOrWhiteSpace(pkt.Alias) ? existing.Alias : pkt.Alias;
                     existing.Platform = string.IsNullOrWhiteSpace(pkt.Platform) ? existing.Platform : pkt.Platform;
                     existing.LanName = pkt.LanName;
@@ -675,14 +719,16 @@ public sealed class SyncEngine : IDisposable
                     existing.Subnet = pkt.Subnet;
                     existing.LastSeen = now;
                     existing.LastPacketTs = pkt.Ts;
-                    existing.Player = pkt.Player ?? new PlayerState();
-                    existing.Sources = (pkt.Sources != null && pkt.Sources.Count > 0)
-                        ? pkt.Sources.Select(s => s.Clone()).ToList()
-                        : new List<PlayerState>();
+                    existing.Player = anchoredPlayer;
+                    existing.Sources = anchoredSources;
                 }
                 else
                 {
                     isNew = true;
+                    var anchoredPlayer = ReanchorPlayer(rawPlayer, null, pkt.Ts, now);
+                    var anchoredSources = (pkt.Sources != null && pkt.Sources.Count > 0)
+                        ? pkt.Sources.Select(s => ReanchorPlayer(s, null, pkt.Ts, now)).ToList()
+                        : new List<PlayerState>();
                     _nearbyPeers[pkt.DeviceId] = new DeviceRecord
                     {
                         DeviceId = pkt.DeviceId,
@@ -694,10 +740,8 @@ public sealed class SyncEngine : IDisposable
                         Port = effPort,
                         LastSeen = now,
                         LastPacketTs = pkt.Ts,
-                        Player = pkt.Player ?? new PlayerState(),
-                        Sources = (pkt.Sources != null && pkt.Sources.Count > 0)
-                            ? pkt.Sources.Select(s => s.Clone()).ToList()
-                            : new List<PlayerState>()
+                        Player = anchoredPlayer,
+                        Sources = anchoredSources
                     };
                 }
             }

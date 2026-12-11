@@ -91,16 +91,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v3.4.0-macOS.dmg
+            dist/LanMediaController-v3.4.1-macOS.dmg
 
-          hdiutil verify dist/LanMediaController-v3.4.0-macOS.dmg
-          ls -lh dist/LanMediaController-v3.4.0-macOS.dmg
+          for i in 1 2 3; do
+            hdiutil verify dist/LanMediaController-v3.4.1-macOS.dmg && break
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            sleep 3
+          done
+          ls -lh dist/LanMediaController-v3.4.1-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v3.4.0-macOS.dmg
+          path: dist/LanMediaController-v3.4.1-macOS.dmg
 
       - name: Verify iOS Xcode Project Compiles (iphoneos)
         run: |
@@ -138,14 +142,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.4.0-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v3.4.0-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.4.1-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v3.4.1-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v3.4.0-Windows-Portable.exe
+          path: dist/LanMediaController-v3.4.1-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -183,14 +187,14 @@ jobs:
           gradle -p android assembleRelease --no-daemon
 
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.4.0-Android.apk
-          ls -lh dist/LanMediaController-v3.4.0-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.4.1-Android.apk
+          ls -lh dist/LanMediaController-v3.4.1-Android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/LanMediaController-v3.4.0-Android.apk
+          path: dist/LanMediaController-v3.4.1-Android.apk
 
   publish-release:
     name: Publish GitHub Pre-release
@@ -203,39 +207,38 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v3.4.0-alpha.1
+      - name: Create or update Pre-release v3.4.1-alpha.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v3.4.0-alpha.1"
+          TAG="v3.4.1-alpha.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.4.0-alpha.1（多音源独立检测与控制）
+          ## 四端局域网媒体控制器 v3.4.1-alpha.1（修复逐秒跳动 + 多音源独立控制）
 
-          新增卡片内嵌音源切换栏（仅在设备同时存在 ≥ 2 个活跃音源时自动展开，单音源或空闲时完全隐藏），支持跨端精准切换并独立控制每个播放源：
-          - **Windows**：监听全部活跃 WinRT GSMTC 会话（同名多实例自动分配 `#2`/`#3` 后缀区分），支持逐源独立播放/暂停、切章与进度拖拽；
-          - **macOS**：保留 `mediaremote-adapter` 活跃主音源流，同时通过安全纯 AppleScript 补充轮询已运行的 Apple Music、Spotify、VLC 并支持定向控制（拒绝自动化授权时自动静默跳过，不循环弹窗）；
-          - **Android**：注册并追踪 `MediaSessionManager` 全部活跃 `MediaController`，支持多音源独立上报与精准控制；
-          - **iOS**：完整兼容 `v: 3` 多音源广播协议与定向 `sourceId` 指令，可在卡片内切换并远程独立控制 Windows / macOS / Android 的多个音源；
-          - **交互细节**：胶囊栏按应用名稳定排序，暂停/播放不会跳位；手动选中音源后会锁定直到该音源关闭；保留原有极简四键控台、黑胶聆听室视觉及前台 60fps / 后台零渲染策略。
+          修复手机端等设备播放进度条时间“两秒两秒跳”的问题，并包含 `v3.4.0` 全部多音源独立控制能力：
+          - **消除跨设备时钟偏差导致的跳秒**：四端接收远端广播包时，先按发送方 `ts` 换算出发送瞬间进度并重锚定到接收端本地时钟，不再因电脑与手机时间差几百毫秒至数秒导致本地插值被归零、只能跟随 1.5 秒心跳跳字；
+          - **平滑过滤网络抖动**：同一播放中音源在 `1.0s` 漂移死区内沿用本地稳定锚点，切歌、暂停、拖拽或漂移 ≥ 1 秒时立即对齐；
+          - **帧级对齐整秒显示**：iOS 与 macOS 的 `TimelineView` 直接读取当前帧时间并把后台辅助轮询挂到 `.common` RunLoop 模式；Android 与 Windows 在前台帧循环中仅于整秒变化时更新文本，避免 0.5–0.6 秒定时采样跨秒漏字，且后台挂起时依旧零渲染；
+          - **完整保留 v3.4.0 多音源切换胶囊栏**：仅在设备同时存在 ≥ 2 个活跃音源时于卡片内展开，支持 Windows / macOS / Android / iOS 跨端精准切换与独立控制。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.4.0-alpha.1 (多音源独立检测与控制)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.4.1-alpha.1 (修复逐秒跳动 + 多音源独立控制)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v3.4.0-macOS.dmg \
-              release-assets/LanMediaController-v3.4.0-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.0-Android.apk \
+              release-assets/LanMediaController-v3.4.1-macOS.dmg \
+              release-assets/LanMediaController-v3.4.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.4.1-Android.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v3.4.0-macOS.dmg \
-              release-assets/LanMediaController-v3.4.0-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.0-Android.apk \
+              release-assets/LanMediaController-v3.4.1-macOS.dmg \
+              release-assets/LanMediaController-v3.4.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v3.4.1-Android.apk \
               --repo "${{ github.repository }}" \
-              --title "v3.4.0-alpha.1 (多音源独立检测与控制)" \
+              --title "v3.4.1-alpha.1 (修复逐秒跳动 + 多音源独立控制)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

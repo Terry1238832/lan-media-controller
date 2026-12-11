@@ -522,15 +522,42 @@ object SyncEngine {
             val effIp = if (senderIp.isNotEmpty() && senderIp != "0.0.0.0" && senderIp != "127.0.0.1") senderIp else obj.optString("ip", "")
             val effPort = obj.optInt("port", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
             val alias = obj.optString("alias", "").ifBlank { obj.optString("deviceName", "设备") }
-            val player = PlayerState.fromJson(obj.optJSONObject("player"))
-            val sources = PlayerState.listFromJson(obj.optJSONArray("sources"))
+            val rawPlayer = PlayerState.fromJson(obj.optJSONObject("player"))
+            val rawSources = PlayerState.listFromJson(obj.optJSONArray("sources"))
             val announce = obj.optBoolean("announce", false)
+
+            fun findPrev(incoming: PlayerState, existing: DeviceRecord?): PlayerState? {
+                if (existing == null) return null
+                val key = incoming.effectiveSourceId
+                return existing.sources.firstOrNull { it.effectiveSourceId == key }
+                    ?: if (existing.player.effectiveSourceId == key) existing.player else null
+            }
+
+            fun reanchor(incoming: PlayerState, previous: PlayerState?): PlayerState {
+                val senderRef = if (pktTs > 0L) pktTs else incoming.updatedAt
+                val posAtSend = incoming.livePosition(senderRef)
+                if (previous != null &&
+                    incoming.isPlaying && previous.isPlaying &&
+                    incoming.effectiveSourceId == previous.effectiveSourceId &&
+                    incoming.title == previous.title &&
+                    incoming.artist == previous.artist &&
+                    kotlin.math.abs(incoming.duration - previous.duration) < 0.5
+                ) {
+                    val expected = previous.livePosition(now)
+                    if (kotlin.math.abs(posAtSend - expected) < 1.0) {
+                        return incoming.copy(position = previous.position, updatedAt = previous.updatedAt)
+                    }
+                }
+                return incoming.copy(position = posAtSend, updatedAt = now)
+            }
 
             var isNew = false
             synchronized(lock) {
                 val existing = nearbyPeers[devId]
                 if (existing != null) {
                     if (pktTs > 0 && pktTs < existing.lastPacketTs) return devId
+                    val player = reanchor(rawPlayer, findPrev(rawPlayer, existing) ?: existing.player)
+                    val sources = rawSources.map { reanchor(it, findPrev(it, existing)) }
                     nearbyPeers[devId] = existing.copy(
                         alias = alias.ifBlank { existing.alias },
                         platform = obj.optString("platform", existing.platform),
@@ -545,6 +572,8 @@ object SyncEngine {
                     )
                 } else {
                     isNew = true
+                    val player = reanchor(rawPlayer, null)
+                    val sources = rawSources.map { reanchor(it, null) }
                     nearbyPeers[devId] = DeviceRecord(
                         deviceId = devId,
                         alias = alias,

@@ -86,7 +86,7 @@ public partial class MainWindow : Window
 
             case RenderTier.VisibleInactive:
                 ResumeVisualsIfNeeded();
-                _uiTimer.Interval = TimeSpan.FromMilliseconds(1000);
+                _uiTimer.Interval = TimeSpan.FromMilliseconds(500);
                 if (!_uiTimer.IsEnabled) _uiTimer.Start();
                 ScanIconRotate.Angle = 0;
                 RefreshUI();
