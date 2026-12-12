@@ -5,17 +5,40 @@ namespace LanMediaController;
 
 public partial class App : System.Windows.Application
 {
+    private EventWaitHandle? _showRequested;
+    private RegisteredWaitHandle? _listener;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        AutoStartManager.RefreshPathIfEnabled();
+        bool minimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
-        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
-        var win = new MainWindow(startMinimized);
-        MainWindow = win;
-        if (!startMinimized)
+        // Opening the portable EXE again should restore the tray instance, not start
+        // a second sync engine with the same device ID and competing media commands.
+        _showRequested = new EventWaitHandle(false, EventResetMode.AutoReset,
+            @"Local\LanMediaController.ShowWindow", out var first);
+        if (!first)
         {
-            win.Show();
+            if (!minimized) _showRequested.Set();
+            Shutdown();
+            return;
         }
+
+        AutoStartManager.RefreshPathIfEnabled();
+        var win = new MainWindow();
+        MainWindow = win;
+        win.Start(minimized);
+        _listener = ThreadPool.RegisterWaitForSingleObject(_showRequested, (_, _) =>
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                Dispatcher.InvokeAsync(win.RestoreWindow);
+        }, null, Timeout.Infinite, false);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _listener?.Unregister(null);
+        _showRequested?.Dispose();
+        base.OnExit(e);
     }
 }

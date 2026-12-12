@@ -22,6 +22,7 @@ public sealed class WindowsMediaController : IDisposable
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private System.Threading.Timer? _reconcileTimer;
     private bool _disposed;
+    private string? _fallbackSourceId;
 
     public event Action<PlayerState, List<PlayerState>>? StateChanged;
 
@@ -236,6 +237,7 @@ public sealed class WindowsMediaController : IDisposable
                 lock (_sessionsLock)
                 {
                     _sessionsById.Clear();
+                    _fallbackSourceId = null;
                     foreach (var kv in nextMap)
                         _sessionsById[kv.Key] = kv.Value;
                 }
@@ -253,6 +255,7 @@ public sealed class WindowsMediaController : IDisposable
 
             // Fallback: inspect running music player windows if SMTC has no session
             var fallback = TryDetectPlayerProcessWindow();
+            lock (_sessionsLock) _fallbackSourceId = fallback.HasMedia ? fallback.SourceId : null;
             var fallbackList = fallback.HasMedia ? new List<PlayerState> { fallback.Clone() } : new List<PlayerState>();
             StateChanged?.Invoke(fallback, fallbackList);
         }
@@ -267,8 +270,9 @@ public sealed class WindowsMediaController : IDisposable
     {
         lock (_sessionsLock)
         {
-            if (!string.IsNullOrWhiteSpace(sourceId) && _sessionsById.TryGetValue(sourceId.Trim(), out var exact))
-                return exact;
+            // Never redirect a command for a vanished source to another player.
+            if (!string.IsNullOrWhiteSpace(sourceId))
+                return _sessionsById.GetValueOrDefault(sourceId.Trim());
         }
 
         if (_manager == null) return null;
@@ -326,7 +330,7 @@ public sealed class WindowsMediaController : IDisposable
                         var startOffset = timeline?.StartTime ?? TimeSpan.Zero;
                         var targetTicks = (startOffset + TimeSpan.FromSeconds(Math.Max(0, positionSeconds))).Ticks;
                         handled = await session.TryChangePlaybackPositionAsync(targetTicks);
-                        await session.TryPlayAsync();
+                        if (handled) await session.TryPlayAsync();
                         break;
                 }
             }
@@ -338,7 +342,14 @@ public sealed class WindowsMediaController : IDisposable
 
         if (!handled)
         {
-            SendFallbackMediaKey(action);
+            // Global keys act on whatever owns system focus. Only use them for
+            // untargeted controls or when we are displaying a process fallback.
+            bool fallback;
+            lock (_sessionsLock)
+                fallback = string.IsNullOrWhiteSpace(sourceId) || (_sessionsById.Count == 0 &&
+                    !string.IsNullOrEmpty(_fallbackSourceId) &&
+                    string.Equals(sourceId, _fallbackSourceId, StringComparison.OrdinalIgnoreCase));
+            if (fallback) SendFallbackMediaKey(action);
         }
 
         await Task.Delay(220);

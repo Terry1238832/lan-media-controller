@@ -1,438 +1,231 @@
 <Window x:Class="LanMediaController.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="黑胶聆听室 · 局域网媒体控制"
-        Width="530"
-        Height="700"
-        MinWidth="460"
-        MinHeight="520"
-        WindowStartupLocation="CenterScreen"
-        Background="#F4EFE6"
-        Foreground="#1C1917"
-        UseLayoutRounding="True"
-        SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal"
-        TextOptions.TextRenderingMode="ClearType"
-        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI">
+        xmlns:ui="clr-namespace:LanMediaController.UI"
+        Title="黑胶聆听室 · 局域网媒体控制" Width="894" Height="648" MinWidth="416" MinHeight="485"
+        WindowStartupLocation="CenterScreen" Background="#F8F6EF" Foreground="#203832"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal"
+        PreviewKeyDown="OnShortcut">
     <Window.Resources>
-        <!-- Sleek Minimal Floating Warm-Sand ScrollBar (NO Win32 arrows, NO ugly grey bar!) -->
-        <Style x:Key="WarmScrollThumbStyle" TargetType="Thumb">
-            <Setter Property="OverridesDefaultStyle" Value="True"/>
-            <Setter Property="IsTabStop" Value="False"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Thumb">
-                        <Border x:Name="thumbBar"
-                                Width="5"
-                                CornerRadius="2.5"
-                                Background="#CFC5B4"
-                                Opacity="0.65"
-                                HorizontalAlignment="Right"
-                                Margin="0,4,2,4"/>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="thumbBar" Property="Background" Value="#B4A690"/>
-                                <Setter TargetName="thumbBar" Property="Opacity" Value="0.95"/>
-                            </Trigger>
-                            <Trigger Property="IsDragging" Value="True">
-                                <Setter TargetName="thumbBar" Property="Background" Value="#D9653B"/>
-                                <Setter TargetName="thumbBar" Property="Opacity" Value="1"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="WarmMinimalScrollBarStyle" TargetType="ScrollBar">
-            <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
-            <Setter Property="Width" Value="9"/>
-            <Setter Property="MinWidth" Value="9"/>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="#203832"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollBar">
-                        <Grid Background="Transparent">
-                            <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
-                                <Track.DecreaseRepeatButton>
-                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" IsTabStop="False"/>
-                                </Track.DecreaseRepeatButton>
-                                <Track.IncreaseRepeatButton>
-                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" IsTabStop="False"/>
-                                </Track.IncreaseRepeatButton>
-                                <Track.Thumb>
-                                    <Thumb Style="{StaticResource WarmScrollThumbStyle}"/>
-                                </Track.Thumb>
-                            </Track>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Overlay ScrollViewer so content NEVER shifts sideways when scrollbar appears -->
-        <Style x:Key="WarmOverlayScrollViewerStyle" TargetType="ScrollViewer">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollViewer">
-                        <Grid>
-                            <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
-                                                    Content="{TemplateBinding Content}"
-                                                    ContentTemplate="{TemplateBinding ContentTemplate}"
-                                                    CanContentScroll="{TemplateBinding CanContentScroll}"
-                                                    CanHorizontallyScroll="False"
-                                                    CanVerticallyScroll="True"/>
-                            <ScrollBar x:Name="PART_VerticalScrollBar"
-                                       Style="{StaticResource WarmMinimalScrollBarStyle}"
-                                       Orientation="Vertical"
-                                       HorizontalAlignment="Right"
-                                       Margin="0,6,2,6"
-                                       Value="{TemplateBinding VerticalOffset}"
-                                       Maximum="{TemplateBinding ScrollableHeight}"
-                                       ViewportSize="{TemplateBinding ViewportHeight}"
-                                       Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Circular Tactile Warm-Ivory Keycap Icon Button (NO dotted focus box!) -->
-        <Style x:Key="CircularKeycapButtonStyle" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Width" Value="38"/>
-            <Setter Property="Height" Value="38"/>
-            <Setter Property="Background" Value="#FFFDF8"/>
-            <Setter Property="BorderBrush" Value="#DCD3C3"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <TranslateTransform Y="0"/>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="outer"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1,1,1,2.5"
-                                CornerRadius="19">
-                            <Border.Effect>
-                                <DropShadowEffect Color="#2A2118" BlurRadius="7" ShadowDepth="1.5" Direction="270" Opacity="0.06"/>
-                            </Border.Effect>
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="outer" Property="Background" Value="#FAF5EB"/>
-                                <Setter TargetName="outer" Property="BorderBrush" Value="#CBBFA9"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="outer" Property="BorderThickness" Value="1,1,1,1"/>
-                                <Setter Property="RenderTransform">
-                                    <Setter.Value>
-                                        <TranslateTransform Y="1.5"/>
-                                    </Setter.Value>
-                                </Setter>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Tactile Oat-Linen 3D Keycap Button (Prev / Next / Save) -->
-        <Style x:Key="OatKeycapButtonStyle" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Height" Value="43"/>
-            <Setter Property="Foreground" Value="#1C1917"/>
-            <Setter Property="BorderBrush" Value="#D6CCBA"/>
-            <Setter Property="Padding" Value="12,0"/>
-            <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <TranslateTransform Y="0"/>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Background">
-                <Setter.Value>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#FAF6EE" Offset="0"/>
-                        <GradientStop Color="#EFE8DA" Offset="1"/>
-                    </LinearGradientBrush>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="outer"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1,1,1,3"
-                                CornerRadius="14"
-                                Padding="{TemplateBinding Padding}">
-                            <Border BorderBrush="#CCFFFFFF" BorderThickness="0,1,0,0" CornerRadius="13">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="outer" Property="BorderBrush" Value="#C4B8A3"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="outer" Property="BorderThickness" Value="1,1,1,1"/>
-                                <Setter Property="RenderTransform">
-                                    <Setter.Value>
-                                        <TranslateTransform Y="1.5"/>
-                                    </Setter.Value>
-                                </Setter>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Hero Tactile 3D Keycap Actuator (Play / Pause / Connect) -->
-        <Style x:Key="HeroKeycapButtonStyle" TargetType="Button">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Height" Value="43"/>
-            <Setter Property="Foreground" Value="#FFFDF8"/>
-            <Setter Property="Background" Value="#1E1B18"/>
-            <Setter Property="BorderBrush" Value="#0E0C0B"/>
-            <Setter Property="Padding" Value="16,0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="RenderTransform">
-                <Setter.Value>
-                    <TranslateTransform Y="0"/>
-                </Setter.Value>
-            </Setter>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="outer"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1,1,1,3"
-                                CornerRadius="14"
-                                Padding="{TemplateBinding Padding}">
-                            <Border BorderBrush="#38FFFFFF" BorderThickness="0,1,0,0" CornerRadius="13">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="outer" Property="Opacity" Value="0.94"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="outer" Property="BorderThickness" Value="1,1,1,1"/>
-                                <Setter Property="RenderTransform">
-                                    <Setter.Value>
-                                        <TranslateTransform Y="1.5"/>
-                                    </Setter.Value>
-                                </Setter>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Recessed Warm Linen Input Well -->
-        <Style x:Key="WarmInputStyle" TargetType="TextBox">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Background" Value="#EFE9DD"/>
-            <Setter Property="Foreground" Value="#1C1917"/>
-            <Setter Property="CaretBrush" Value="#D9653B"/>
-            <Setter Property="BorderBrush" Value="#DDD4C4"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="11,8"/>
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border CornerRadius="10" Background="{TemplateBinding Background}"
+                                    BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"/>
+                            <Border x:Name="Feedback" CornerRadius="10"/>
+                            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Feedback" Property="Background" Value="#26B19D76"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Feedback" Property="Background" Value="#45B19D76"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Feedback" Property="BorderBrush" Value="#E99853"/><Setter TargetName="Feedback" Property="BorderThickness" Value="2"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Height" Value="40"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="BorderBrush" Value="#D4D7CC"/>
+            <Setter Property="Foreground" Value="#203832"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="box"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="11">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="2"/>
+                        <Border Background="White" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ScrollViewer x:Name="PART_ContentHost"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="box" Property="Background" Value="#FFFDF8"/>
-                                <Setter TargetName="box" Property="BorderBrush" Value="#D9653B"/>
-                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="#33705E"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-
-        <!-- Warm Terracotta Tactile Toggle Switch (NO dotted focus box!) -->
-        <Style x:Key="WarmToggleCheckBoxStyle" TargetType="CheckBox">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Foreground" Value="#635C52"/>
-            <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="FontWeight" Value="Medium"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="CheckBox">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <ContentPresenter Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                            <Border x:Name="track" Grid.Column="1" Width="38" Height="22" CornerRadius="11"
-                                    Background="#D6CEC0" Padding="2">
-                                <Ellipse x:Name="knob" Width="18" Height="18" Fill="#FFFDF8" HorizontalAlignment="Left">
-                                    <Ellipse.Effect>
-                                        <DropShadowEffect Color="#1C1917" BlurRadius="4" ShadowDepth="1" Direction="270" Opacity="0.18"/>
-                                    </Ellipse.Effect>
-                                </Ellipse>
-                            </Border>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="track" Property="Background" Value="#D9653B"/>
-                                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
+        <Style x:Key="Action" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#24564B"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Width" Value="84"/>
+            <Setter Property="Margin" Value="10,0,0,0"/>
         </Style>
+        <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="17"/>
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="36"/>
+        </Style>
+        <DataTemplate x:Key="DeviceRow">
+            <Grid Margin="12,11" ToolTip="{Binding Address}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Icon}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="21"
+                           VerticalAlignment="Center" Foreground="#F6E9CD" Margin="0,0,12,0"/>
+                <StackPanel Grid.Column="1">
+                    <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Detail}" Foreground="#B4C8BF" Margin="0,3,0,0" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Path Grid.Column="2" Data="M1 6 V12 M5 2 V16 M9 4 V14 M13 7 V11" Stroke="#FFB46D" StrokeThickness="2"
+                      VerticalAlignment="Center" Margin="6,0,0,0" ToolTip="正在播放" Visibility="{Binding Playing}"/>
+            </Grid>
+        </DataTemplate>
     </Window.Resources>
 
-    <ScrollViewer Style="{StaticResource WarmOverlayScrollViewerStyle}"
-                  VerticalScrollBarVisibility="Auto"
-                  HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="22,18,22,26">
-            <!-- Slim Listening Room Header -->
-            <Grid Margin="2,0,2,18">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+    <Grid SizeChanged="OnResize">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 
-                <!-- Mini Vinyl Brand Emblem matching the Turntable App Icon -->
-                <Border Grid.Column="0" Width="36" Height="36" CornerRadius="11" Margin="0,0,12,0"
-                        Background="#FAF5EB" BorderBrush="#DDD4C3" BorderThickness="1">
-                    <Border.Effect>
-                        <DropShadowEffect Color="#2A2118" BlurRadius="8" ShadowDepth="2" Direction="270" Opacity="0.07"/>
-                    </Border.Effect>
-                    <Canvas Width="34" Height="34">
-                        <Ellipse Width="22" Height="22" Fill="#221F1D" Canvas.Left="4.5" Canvas.Top="6"/>
-                        <Ellipse Width="10" Height="10" Fill="#D9653B" Canvas.Left="10.5" Canvas.Top="12"/>
-                        <Ellipse Width="3" Height="3" Fill="#FAF5EB" Canvas.Left="14" Canvas.Top="15.5"/>
-                        <Path Data="M 27.5,8 L 26.8,19 L 23.2,23" Stroke="#C7BDB0" StrokeThickness="1.7"
-                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                        <Ellipse Width="5" Height="5" Fill="#D9653B" Canvas.Left="25" Canvas.Top="5.5"/>
-                    </Canvas>
-                </Border>
-
-                <!-- Editorial Title + Botanical Sage Live LAN Status -->
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock x:Name="HeaderTitleText" Text="Listening Room"
-                               FontFamily="Georgia, Songti SC, Microsoft YaHei UI"
-                               FontSize="16" FontWeight="SemiBold" Foreground="#1C1917"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                        <Ellipse Width="6" Height="6" Fill="#4B8361" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <TextBlock x:Name="LanSummaryText" Text="正在检测局域网..." FontSize="11.5" Foreground="#6D655B"
-                                   TextTrimming="CharacterEllipsis" MaxWidth="270"/>
+        <Border x:Name="Sidebar" Grid.RowSpan="2" Width="239" Background="#193A34" Padding="17,28,17,18">
+            <Grid TextElement.Foreground="#FAF7ED">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal" Margin="8,0,0,21">
+                    <Grid Width="42" Height="42" Margin="0,0,12,0">
+                        <Ellipse Stroke="#FFB46D" StrokeThickness="2"/>
+                        <Ellipse Stroke="#FFB46D" Margin="5"/>
+                        <Ellipse Stroke="#FFB46D" Margin="9"/>
+                        <Ellipse Fill="#FFB46D" Margin="13"/>
+                        <Ellipse Fill="#193A34" Margin="19"/>
+                    </Grid>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="黑胶聆听室" FontSize="20" FontWeight="Bold"/>
+                        <TextBlock Text="V I N Y L   R O O M" Foreground="#B4C8BF" FontSize="10" FontWeight="SemiBold" Margin="1,2,0,0"/>
                     </StackPanel>
                 </StackPanel>
-
-                <!-- Mathematically Dead-Center Symmetric Vector Controls -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="ScanBtn" Style="{StaticResource CircularKeycapButtonStyle}"
-                            ToolTip="扫描附近局域网设备" Margin="0,0,8,0" Click="ScanBtn_Click">
-                        <Canvas Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
-                            <Canvas.RenderTransform>
-                                <RotateTransform x:Name="ScanIconRotate" Angle="0"/>
-                            </Canvas.RenderTransform>
-                            <Path x:Name="ScanIconPath"
-                                  Data="M 3.65,5.97 A 4.8,4.8 0 0 1 12.51,6.36 M 12.9,3.7 L 12.6,6.4 L 9.9,6.1 M 12.35,10.03 A 4.8,4.8 0 0 1 3.49,9.64 M 3.1,12.3 L 3.4,9.6 L 6.1,9.9"
-                                  Stroke="#1C1917" StrokeThickness="1.55"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                        </Canvas>
-                    </Button>
-
-                    <Button x:Name="SettingsToggleBtn" Style="{StaticResource CircularKeycapButtonStyle}"
-                            ToolTip="设备名称、开机自启与手动 IP" Click="SettingsToggleBtn_Click">
-                        <Canvas Width="16" Height="16">
-                            <Path x:Name="SettingsIconPath"
-                                  Data="M 2.5,4 H 13.5 M 2.5,8 H 13.5 M 2.5,12 H 13.5 M 5.5,2.3 V 5.7 M 10.8,6.3 V 9.7 M 6.8,10.3 V 13.7"
-                                  Stroke="#1C1917" StrokeThickness="1.5"
-                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                        </Canvas>
-                    </Button>
-                </StackPanel>
+                <DockPanel Grid.Row="1" Margin="9,0,0,6">
+                    <Button DockPanel.Dock="Right" x:Name="ScanBtn" Style="{StaticResource Icon}" Foreground="#CDE1D5" Content="&#xE72C;"
+                            Click="ScanBtn_Click" ToolTip="刷新附近设备" AutomationProperties.Name="刷新附近设备"/>
+                    <TextBlock x:Name="DeviceCount" Text="播放设备" FontSize="13" Foreground="#B4C8BF" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ListBox x:Name="Devices" Grid.Row="2" Background="Transparent" BorderThickness="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False" ItemTemplate="{StaticResource DeviceRow}"
+                         SelectionChanged="OnDeviceChanged" AutomationProperties.Name="播放设备">
+                    <ListBox.Resources>
+                        <Style TargetType="ScrollBar">
+                            <Setter Property="Width" Value="7"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ScrollBar">
+                                        <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                            <Track.Thumb>
+                                                <Thumb>
+                                                    <Thumb.Template>
+                                                        <ControlTemplate TargetType="Thumb">
+                                                            <Border Background="#728F80" CornerRadius="2" Margin="3,0,0,0"/>
+                                                        </ControlTemplate>
+                                                    </Thumb.Template>
+                                                </Thumb>
+                                            </Track.Thumb>
+                                        </Track>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.Resources>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Foreground" Value="White"/>
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="Tile" CornerRadius="11" Background="Transparent" Margin="0,0,0,6">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#24473F"/></Trigger>
+                                            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="#31584C"/></Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#FFB46D"/><Setter TargetName="Tile" Property="BorderThickness" Value="1"/></Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
+                <Button Grid.Row="3" Margin="2,12,2,22" Foreground="#F6F2E7" BorderBrush="#517065" Height="42"
+                        Click="OpenConnection" AutomationProperties.Name="手动连接">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="手动连接"/>
+                    </StackPanel>
+                </Button>
+                <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="#39564D" Padding="8,17,0,0">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE713;" Foreground="#E8EFE9"
+                                Click="OpenSettings" ToolTip="设置" AutomationProperties.Name="设置"/>
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="NetworkLight" Width="7" Height="7" Fill="#9BD3A5" Margin="0,1,7,0"/>
+                                <TextBlock x:Name="NetworkName" FontSize="13"/>
+                            </StackPanel>
+                            <TextBlock x:Name="LocalAddress" Margin="0,4,0,0" FontFamily="Consolas" Foreground="#B4C8BF" FontSize="13"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
             </Grid>
+        </Border>
 
-            <!-- Smooth 60fps Spring-Animated Collapsible Preferences Drawer Host -->
-            <Grid x:Name="PreferencesDrawerHost"
-                  Height="0"
-                  Opacity="0"
-                  ClipToBounds="True"
-                  IsHitTestVisible="False">
-                <Border x:Name="PreferencesDrawer"
-                        Background="#FFFDF8" BorderBrush="#E2DACB" BorderThickness="1"
-                        CornerRadius="18" Padding="18" Margin="0,0,0,16"
-                        VerticalAlignment="Top">
-                    <Border.RenderTransform>
-                        <TranslateTransform x:Name="PreferencesDrawerSlide" Y="-10"/>
-                    </Border.RenderTransform>
-                    <Border.Effect>
-                        <DropShadowEffect Color="#2A2118" BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.06"/>
-                    </Border.Effect>
+        <DockPanel x:Name="CompactBar" Visibility="Collapsed" Grid.Column="1" Margin="16,10,16,0">
+            <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE713;" Click="OpenSettings" ToolTip="设置" AutomationProperties.Name="设置"/>
+            <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE710;" Click="OpenConnection" ToolTip="手动连接" AutomationProperties.Name="手动连接"/>
+            <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE72C;" IsEnabled="{Binding IsEnabled, ElementName=ScanBtn}"
+                    Click="ScanBtn_Click" ToolTip="刷新附近设备" AutomationProperties.Name="刷新附近设备"/>
+            <Button Click="PickDevice" AutomationProperties.Name="切换设备" Background="#E6ECE2">
+                <DockPanel>
+                    <TextBlock Text="&#xE70D;" DockPanel.Dock="Right" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                    <TextBlock x:Name="CompactName" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                </DockPanel>
+            </Button>
+        </DockPanel>
+        <ui:PlayerDeck x:Name="Deck" Grid.Column="1" Grid.Row="1" Margin="32,20,32,26" MaxWidth="840"/>
+
+        <Grid x:Name="SettingsSheet" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Border Background="#770A1D18" MouseLeftButtonDown="DismissSheet"/>
+            <Border MaxWidth="430" Margin="14" Padding="26,20,26,24" Background="#FAF8F1" CornerRadius="18" VerticalAlignment="Center">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                        <TextBlock Text="本机名称" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
-                        <Grid Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="DeviceNameBox" Style="{StaticResource WarmInputStyle}" MaxLength="24" Margin="0,0,8,0"/>
-                            <Button Grid.Column="1" Content="保存" Style="{StaticResource OatKeycapButtonStyle}"
-                                    Height="37" Padding="16,0" Click="SaveNameBtn_Click"/>
-                        </Grid>
-
-                        <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
-
-                        <CheckBox x:Name="AutoStartCheck" Content="开机静默自启（隐入系统托盘，零动画占用）"
-                                  Style="{StaticResource WarmToggleCheckBoxStyle}"
-                                  Margin="0,0,0,12" Click="AutoStartCheck_Click"/>
-
-                        <Border Height="1" Background="#EAE3D6" Margin="0,0,0,12"/>
-
-                        <TextBlock Text="手动直连同局域网 IP" FontSize="11.5" FontWeight="SemiBold" Foreground="#635C52" Margin="0,0,0,7"/>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="ManualIpBox" Style="{StaticResource WarmInputStyle}"
-                                     FontFamily="Consolas" FontSize="12.5" Margin="0,0,8,0"
-                                     ToolTip="例如 10.0.0.149"/>
-                            <Button Grid.Column="1" x:Name="ConnectIpBtn" Content="直连"
-                                    Style="{StaticResource HeroKeycapButtonStyle}"
-                                    Background="#D9653B" BorderBrush="#A6401D" Height="37" Padding="18,0" Click="ConnectIpBtn_Click"/>
-                        </Grid>
+                        <DockPanel Margin="0,0,0,18">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Content="&#xE711;" Click="CloseSettings" ToolTip="关闭" AutomationProperties.Name="关闭设置"/>
+                            <TextBlock Text="设备设置" FontSize="21" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock Text="本机名称" FontWeight="SemiBold"/>
+                        <DockPanel Margin="0,8,0,12">
+                            <Button DockPanel.Dock="Right" Content="保存" Style="{StaticResource Action}" Click="SaveName"/>
+                            <TextBox x:Name="DeviceNameBox" MaxLength="24" KeyDown="OnInputKey" AutomationProperties.Name="本机名称"/>
+                        </DockPanel>
+                        <CheckBox x:Name="AutoStartCheck" Content="登录 Windows 后自动在托盘运行" VerticalContentAlignment="Center"
+                                  Foreground="#203832" Click="ToggleAutoStart"/>
+                        <TextBlock x:Name="SettingsStatus" Foreground="#33624D" Margin="0,8,0,0" MinHeight="19" FontSize="13"/>
+                        <Border Height="1" Background="#DEDED2" Margin="0,4,0,18"/>
+                        <TextBlock Text="手动连接" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="AddressHint" Foreground="#5E6C64" TextWrapping="Wrap" Margin="0,6,0,10" FontSize="13"/>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" x:Name="ConnectIpBtn" Content="连接" Style="{StaticResource Action}" Click="ConnectIp"/>
+                            <TextBox x:Name="ManualIpBox" MaxLength="15" KeyDown="OnInputKey" FontFamily="Consolas"
+                                     AutomationProperties.Name="对方设备的 IPv4 地址" ToolTip="输入对方设备的 IPv4 地址"/>
+                        </DockPanel>
+                        <TextBlock x:Name="ConnectStatus" Foreground="#5E6C64" Margin="0,9,0,0" TextWrapping="Wrap" FontSize="13"/>
                     </StackPanel>
-                </Border>
-            </Grid>
-
-            <!-- Sculpted Turntable Decks (Unmounted automatically when minimized/hidden!) -->
-            <StackPanel x:Name="PlayersContainer"/>
-        </StackPanel>
-    </ScrollViewer>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
 </Window>

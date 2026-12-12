@@ -122,6 +122,15 @@ public sealed class DeviceRecord
     public int Port { get; set; } = 53318;
     public long LastSeen { get; set; }
     public long LastPacketTs { get; set; }
+
+    public DeviceRecord Snapshot()
+    {
+        var copy = (DeviceRecord)MemberwiseClone();
+        copy.Player = Player.Clone();
+        copy.Sources = Sources.Select(source => source.Clone()).ToList();
+        return copy;
+    }
+
     public PlayerState Player { get; set; } = new();
     public List<PlayerState> Sources { get; set; } = new();
 }

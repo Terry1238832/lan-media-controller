@@ -1,4 +1,12 @@
-# DESIGN.md — Warm Listening Room (LAN Media Controller v3.3)
+# Listening Room
+
+## Windows 3.5
+
+The left column contains the device list, manual connection, local address and settings. Below 730 logical pixels the device picker moves above the player. The selected device owns one deck and retains its selected source while that source is available.
+
+The dark green sidebar (#193A34) contrasts with a warm paper surface (#F8F6EF). The wooden plinth, record, label, arm and meter use scalable WPF drawing layers. The needle indicates elapsed track percentage. The amber light follows playback. Rotation and arm motion stop when the window loses focus, is minimized or is hidden. A paused deck releases its frame callback once the arm parks.
+
+## Original cross-platform design (v3.3)
 
 Inspired by curated editorial and tactile craft systems in `VoltAgent/awesome-design-md` (Anthropic/Claude warm ivory paper, Oura editorial serif pairing, PostHog physical keycap tactility) and Braun/Dieter Rams acoustic hardware.
 

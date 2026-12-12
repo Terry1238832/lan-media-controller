@@ -13,6 +13,8 @@ macos/.build/
 # Windows / .NET
 windows/bin/
 windows/obj/
+tests/WindowsChecks/bin/
+tests/WindowsChecks/obj/
 
 # Android / Gradle
 android/.gradle/

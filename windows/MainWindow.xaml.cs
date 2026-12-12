@@ -1,329 +1,290 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using LanMediaController.Models;
 using LanMediaController.Services;
 using LanMediaController.UI;
+using Button = System.Windows.Controls.Button;
+using MenuItem = System.Windows.Controls.MenuItem;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace LanMediaController;
 
 public partial class MainWindow : Window
 {
     private readonly SyncEngine _engine = new();
-    private readonly ForegroundMotionHost _motionHost;
-    private readonly DispatcherTimer _uiTimer;
-    private readonly Dictionary<string, PlayerDeckCard> _cards = new();
+    private readonly ForegroundMotionHost _motion;
+    private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private System.Windows.Forms.NotifyIcon? _tray;
+    private bool _exiting;
+    private bool _updating;
+    private bool _started;
+    private int _queued;
+    private string? _selectedId;
+    private IInputElement? _previousFocus;
 
-    private System.Windows.Forms.NotifyIcon? _trayIcon;
-    private bool _reallyExiting;
-    private bool _engineStarted;
-    private bool _isVisualSuspended;
-    private double _scanAngle;
-    private bool _drawerOpen;
-    private double _drawerProgress;
-    private double _drawerTargetHeight = 250.0;
+    private sealed record DeviceRow(string Id, string Name, string Detail, string Icon, Visibility Playing, string Address);
 
-    public MainWindow(bool startMinimized = false)
+    public MainWindow()
     {
         InitializeComponent();
+        _motion = new ForegroundMotionHost(this);
+        _motion.TierChanged += OnTierChanged;
+        _clock.Tick += (_, _) => Deck.Tick(ProtocolJson.NowMillis());
+        Deck.Command += (action, value, source) =>
+        {
+            if (_selectedId != null) _engine.SendCommand(_selectedId, action, value, source);
+        };
+        Deck.MotionChanged += SyncMotion;
+    }
 
+    internal void Start(bool minimized)
+    {
+        _started = true;
+        CreateTray();
+        _engine.StateUpdated += QueueRefresh;
+        _ = _engine.StartAsync();
         DeviceNameBox.Text = _engine.DeviceName;
         AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
+        if (!minimized || _tray == null) Show();
+    }
 
-        _motionHost = new ForegroundMotionHost(this);
-        _motionHost.TierChanged += OnRenderTierChanged;
-        _motionHost.RegisterFrameListener(OnForegroundFrame);
-
-        _engine.StateUpdated += () => Dispatcher.BeginInvoke(() =>
+    private void QueueRefresh()
+    {
+        if (Interlocked.Exchange(ref _queued, 1) != 0 || Dispatcher.HasShutdownStarted) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
-            if (!_isVisualSuspended)
-                RefreshUI();
+            Interlocked.Exchange(ref _queued, 0);
+            Refresh();
         });
+    }
 
-        _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _uiTimer.Tick += (_, _) =>
+    private void Refresh()
+    {
+        if (!_started || _exiting || _motion.CurrentTier == RenderTier.SuspendedHidden) return;
+        var devices = _engine.GetNearbyPeersSnapshot();
+        devices.Insert(0, _engine.GetLocalDeviceSnapshot());
+        Present(devices, _engine.NetworkLabel, _engine.LocalIp, _engine.IsScanning);
+    }
+
+    internal void Present(IReadOnlyList<DeviceRecord> devices, string network, string address, bool scanning)
+    {
+        var selected = devices.FirstOrDefault(d => d.DeviceId == _selectedId) ?? devices[0];
+        _selectedId = selected.DeviceId;
+        var rows = devices.Select((d, i) => new DeviceRow(d.DeviceId, d.Alias,
+            (i == 0 ? "本机  ·  " : "") + ProtocolJson.PlatformDisplayName(d.Platform),
+            d.Platform is "ios" or "android" ? "\uE8EA" : "\uE7F4",
+            d.Player.IsPlaying || d.Sources.Any(s => s.IsPlaying) ? Visibility.Visible : Visibility.Collapsed,
+            i == 0 ? address : d.Ip)).ToList();
+        _updating = true;
+        if (!Devices.Items.Cast<DeviceRow>().SequenceEqual(rows)) Devices.ItemsSource = rows;
+        Devices.SelectedIndex = rows.FindIndex(d => d.Id == _selectedId);
+        _updating = false;
+        CompactName.Text = selected.Alias;
+        DeviceCount.Text = scanning ? "正在查找设备…" : $"播放设备   {devices.Count}";
+        CompactName.ToolTip = scanning ? "正在查找设备…" : selected.Alias;
+        ScanBtn.IsEnabled = !scanning;
+        NetworkLight.Opacity = address.Length == 0 ? 0.35 : 1;
+        NetworkName.Text = network;
+        LocalAddress.Text = address.Length == 0 ? "—" : address;
+        AddressHint.Text = address.Length == 0 ? "请先接入局域网，再输入对方的 IPv4 地址。"
+            : $"本机 IP 为 {address}，请在下方输入对方的 IP。";
+        Deck.UpdatePlayer(selected, _motion.CurrentTier != RenderTier.ForegroundActive);
+        SyncMotion();
+    }
+
+    private void OnTierChanged(RenderTier tier)
+    {
+        if (tier == RenderTier.SuspendedHidden)
         {
-            if (_isVisualSuspended) return;
-            var now = ProtocolJson.NowMillis();
-            bool snap = _motionHost.CurrentTier != RenderTier.ForegroundActive;
-            foreach (var card in _cards.Values)
-                card.TickTimeline(now, snap);
-        };
-
-        SetupTrayIcon();
-        _ = StartEngineOnceAsync();
-
-        if (startMinimized)
-        {
-            WindowState = WindowState.Minimized;
-            ShowInTaskbar = true;
-            Hide();
-            SuspendBackgroundVisuals();
+            _clock.Stop();
+            Deck.CancelSeek();
+            return;
         }
+        _clock.Start();
+        Refresh();
+    }
+
+    private void SyncMotion()
+    {
+        if (Deck.NeedsAnimation && SettingsSheet.Visibility != Visibility.Visible)
+            _motion.RegisterFrameListener(Animate);
         else
+            _motion.UnregisterFrameListener(Animate);
+    }
+
+    private void Animate(double time, double dt)
+    {
+        Deck.StepFrame(dt);
+        if (!Deck.NeedsAnimation) SyncMotion();
+    }
+
+    private void OnResize(object sender, SizeChangedEventArgs e)
+    {
+        bool narrow = e.NewSize.Width < 730;
+        Sidebar.Padding = e.NewSize.Height < 510 ? new Thickness(17, 14, 17, 12) : new Thickness(17, 28, 17, 18);
+        double roomWidth = e.NewSize.Width - (narrow ? 38 : Sidebar.Width + 64);
+        Deck.MaxHeight = Math.Clamp(roomWidth * 0.62 + 238, 410, 760);
+        Deck.MaxWidth = Math.Clamp((e.NewSize.Height - (narrow ? 306 : 250)) * 2.5, 380, 840);
+        Sidebar.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        CompactBar.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+        Deck.Margin = narrow || e.NewSize.Height < 550 ? new Thickness(19, 8, 19, 12) : new Thickness(32, 20, 32, 26);
+    }
+
+    private void OnDeviceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updating || Devices.SelectedItem is not DeviceRow row) return;
+        _selectedId = row.Id;
+        Refresh();
+    }
+
+    private void PickDevice(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = (Button)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (DeviceRow device in Devices.Items)
         {
-            _uiTimer.Start();
-            _motionHost.RefreshTier();
+            var item = new MenuItem { Header = $"{device.Name}  ·  {device.Detail}", IsChecked = device.Id == _selectedId };
+            item.Click += (_, _) => { _selectedId = device.Id; Refresh(); };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private async void ScanBtn_Click(object sender, RoutedEventArgs e) => await _engine.ScanNearbyDevicesAsync();
+    private void OpenSettings(object sender, RoutedEventArgs e) => ShowSettings(false);
+    private void OpenConnection(object sender, RoutedEventArgs e) => ShowSettings(true);
+
+    private void ShowSettings(bool connection)
+    {
+        _previousFocus = Keyboard.FocusedElement;
+        SettingsStatus.Text = "";
+        if (ConnectIpBtn.IsEnabled) ConnectStatus.Text = "例如 192.168.1.12";
+        SettingsSheet.Visibility = Visibility.Visible;
+        SyncMotion();
+        var box = connection ? ManualIpBox : DeviceNameBox;
+        box.Focus();
+        box.SelectAll();
+    }
+
+    private void DismissSheet(object sender, MouseButtonEventArgs e) => CloseSettings(sender, e);
+    private void CloseSettings(object sender, RoutedEventArgs e)
+    {
+        SettingsSheet.Visibility = Visibility.Collapsed;
+        Keyboard.Focus(_previousFocus);
+        SyncMotion();
+    }
+
+    private void OnShortcut(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && SettingsSheet.IsVisible)
+        {
+            CloseSettings(sender, e);
+            e.Handled = true;
         }
     }
 
-    private async Task StartEngineOnceAsync()
+    private void OnInputKey(object sender, KeyEventArgs e)
     {
-        if (_engineStarted) return;
-        _engineStarted = true;
-        if (!_isVisualSuspended) RefreshUI();
-        await _engine.StartAsync();
-        if (!_isVisualSuspended) RefreshUI();
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        if (sender == DeviceNameBox) SaveName(sender, e);
+        else ConnectIp(sender, e);
     }
 
-    private void OnRenderTierChanged(RenderTier tier)
+    private void SaveName(object sender, RoutedEventArgs e)
     {
-        switch (tier)
+        var name = DeviceNameBox.Text.Trim();
+        if (name.Length == 0) { SettingsStatus.Text = "本机名称不能为空"; return; }
+        DeviceNameBox.Text = name;
+        SettingsStatus.Text = _engine.SaveDeviceName(name) ? "已保存本机名称" : "无法保存，请检查配置目录的写入权限";
+    }
+
+    private void ToggleAutoStart(object sender, RoutedEventArgs e)
+    {
+        var ok = AutoStartManager.SetEnabled(AutoStartCheck.IsChecked == true);
+        AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
+        SettingsStatus.Text = ok ? "已更新启动设置" : "无法修改启动设置";
+    }
+
+    private async void ConnectIp(object sender, RoutedEventArgs e)
+    {
+        if (!ConnectIpBtn.IsEnabled) return;
+        var address = ManualIpBox.Text.Trim();
+        if (!SyncEngine.IsPeerAddress(address) || address == _engine.LocalIp)
         {
-            case RenderTier.SuspendedHidden:
-                SuspendBackgroundVisuals();
-                break;
-
-            case RenderTier.VisibleInactive:
-                ResumeVisualsIfNeeded();
-                _uiTimer.Interval = TimeSpan.FromMilliseconds(500);
-                if (!_uiTimer.IsEnabled) _uiTimer.Start();
-                ScanIconRotate.Angle = 0;
-                RefreshUI();
-                break;
-
-            case RenderTier.ForegroundActive:
-                ResumeVisualsIfNeeded();
-                _uiTimer.Interval = TimeSpan.FromMilliseconds(500);
-                if (!_uiTimer.IsEnabled) _uiTimer.Start();
-                RefreshUI();
-                break;
+            ConnectStatus.Text = "请填写另一台设备的 IPv4 地址";
+            return;
+        }
+        ConnectIpBtn.IsEnabled = false;
+        ManualIpBox.IsReadOnly = true;
+        ConnectStatus.Text = "正在连接…";
+        try
+        {
+            var connected = await _engine.ConnectManualIpAsync(address);
+            ConnectStatus.Text = connected ? "已连接，可在设备列表中切换" : "对方未响应，请检查地址和网络";
+            if (connected) ManualIpBox.Clear();
+        }
+        finally
+        {
+            ConnectIpBtn.IsEnabled = true;
+            ManualIpBox.IsReadOnly = false;
         }
     }
 
-    private void SuspendBackgroundVisuals()
-    {
-        if (_isVisualSuspended) return;
-        _isVisualSuspended = true;
-        _uiTimer.Stop();
-        PlayersContainer.Children.Clear();
-        _cards.Clear();
-        ScanIconRotate.Angle = 0;
-    }
-
-    private void ResumeVisualsIfNeeded()
-    {
-        if (!_isVisualSuspended) return;
-        _isVisualSuspended = false;
-        RefreshUI();
-    }
-
-    private void OnForegroundFrame(double timeSec, double dt)
-    {
-        if (_isVisualSuspended) return;
-
-        if (_engine.IsScanning)
-        {
-            _scanAngle = (_scanAngle + dt * 300.0) % 360.0;
-            ScanIconRotate.Angle = _scanAngle;
-        }
-        else if (Math.Abs(_scanAngle) > 0.5)
-        {
-            _scanAngle *= Math.Exp(-14.0 * dt);
-            if (_scanAngle < 0.5) _scanAngle = 0;
-            ScanIconRotate.Angle = _scanAngle;
-        }
-
-        // Smooth interruption-safe 60fps damped reveal/collapse for Preferences Drawer
-        double targetDrawer = _drawerOpen ? 1.0 : 0.0;
-        double drawerDiff = targetDrawer - _drawerProgress;
-        if (Math.Abs(drawerDiff) > 0.002)
-        {
-            _drawerProgress += drawerDiff * (1.0 - Math.Exp(-13.5 * dt));
-            if (Math.Abs(targetDrawer - _drawerProgress) <= 0.002)
-                _drawerProgress = targetDrawer;
-            ApplyDrawerVisual(_drawerProgress);
-        }
-
-        foreach (var card in _cards.Values)
-            card.StepForegroundFrame(timeSec, dt);
-    }
-
-    private void SetupTrayIcon()
+    private void CreateTray()
     {
         try
         {
-            var exePath = Environment.ProcessPath;
-            System.Drawing.Icon? appIcon = !string.IsNullOrEmpty(exePath) ? System.Drawing.Icon.ExtractAssociatedIcon(exePath) : null;
-            _trayIcon = new System.Windows.Forms.NotifyIcon
-            {
-                Text = "黑胶聆听室 · 局域网媒体控制",
-                Icon = appIcon ?? System.Drawing.SystemIcons.Application,
-                Visible = true
-            };
             var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.Items.Add("打开聆听室", null, (_, _) => Dispatcher.Invoke(ShowFromTray));
+            menu.Items.Add("打开聆听室", null, (_, _) => RestoreWindow());
             menu.Items.Add("扫描附近设备", null, (_, _) => _ = _engine.ScanNearbyDevicesAsync());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-            menu.Items.Add("退出程序", null, (_, _) => Dispatcher.Invoke(ExitCompletely));
-            _trayIcon.ContextMenuStrip = menu;
-            _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowFromTray);
+            menu.Items.Add("退出程序", null, (_, _) =>
+            {
+                _exiting = true;
+                System.Windows.Application.Current.Shutdown();
+            });
+            _tray = new System.Windows.Forms.NotifyIcon
+            {
+                Text = "黑胶聆听室 · 局域网媒体控制",
+                Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application,
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _tray.DoubleClick += (_, _) => RestoreWindow();
         }
-        catch { }
+        catch { _tray = null; }
     }
 
-    private void ShowFromTray()
+    internal void RestoreWindow()
     {
         Show();
-        WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
-        _motionHost.RefreshTier();
-    }
-
-    private void ExitCompletely()
-    {
-        _reallyExiting = true;
-        _uiTimer.Stop();
-        _motionHost.Dispose();
-        if (_trayIcon != null)
-        {
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            _trayIcon = null;
-        }
-        _engine.Dispose();
-        System.Windows.Application.Current.Shutdown();
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!_reallyExiting && _trayIcon != null)
+        if (!_exiting && _tray != null)
         {
             e.Cancel = true;
             Hide();
-            SuspendBackgroundVisuals();
             return;
         }
         base.OnClosing(e);
     }
 
-    private void SettingsToggleBtn_Click(object sender, RoutedEventArgs e)
+    protected override void OnClosed(EventArgs e)
     {
-        _drawerOpen = !_drawerOpen;
-        if (_drawerOpen)
-        {
-            double availW = Math.Max(320.0, ActualWidth - 44.0);
-            PreferencesDrawer.Measure(new System.Windows.Size(availW, double.PositiveInfinity));
-            _drawerTargetHeight = Math.Max(220.0, PreferencesDrawer.DesiredSize.Height);
-        }
-
-        SettingsToggleBtn.BorderBrush = OpticalTheme.Brush(_drawerOpen ? OpticalTheme.TerracottaHex : "#DCD3C3");
-        SettingsIconPath.Stroke = OpticalTheme.Brush(_drawerOpen ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
-
-        if (_motionHost.CurrentTier != RenderTier.ForegroundActive)
-        {
-            _drawerProgress = _drawerOpen ? 1.0 : 0.0;
-            ApplyDrawerVisual(_drawerProgress);
-        }
-    }
-
-    private void ApplyDrawerVisual(double progress)
-    {
-        double p = Math.Clamp(progress, 0.0, 1.0);
-        if (p >= 0.995 && _drawerOpen)
-        {
-            PreferencesDrawerHost.ClipToBounds = false;
-            PreferencesDrawerHost.Height = double.NaN;
-            PreferencesDrawerHost.Opacity = 1.0;
-            PreferencesDrawerSlide.Y = 0.0;
-            PreferencesDrawerHost.IsHitTestVisible = true;
-        }
-        else
-        {
-            PreferencesDrawerHost.ClipToBounds = true;
-            PreferencesDrawerHost.Height = p * _drawerTargetHeight;
-            PreferencesDrawerHost.Opacity = Math.Clamp((p - 0.06) / 0.94, 0.0, 1.0);
-            PreferencesDrawerSlide.Y = -10.0 * (1.0 - p);
-            PreferencesDrawerHost.IsHitTestVisible = p > 0.85;
-        }
-    }
-
-    private void SaveNameBtn_Click(object sender, RoutedEventArgs e)
-    {
-        _engine.SaveDeviceName(DeviceNameBox.Text);
-    }
-
-    private void AutoStartCheck_Click(object sender, RoutedEventArgs e)
-    {
-        bool desired = AutoStartCheck.IsChecked == true;
-        AutoStartManager.SetEnabled(desired);
-        AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
-    }
-
-    private async void ScanBtn_Click(object sender, RoutedEventArgs e)
-    {
-        await _engine.ScanNearbyDevicesAsync();
-    }
-
-    private async void ConnectIpBtn_Click(object sender, RoutedEventArgs e)
-    {
-        ConnectIpBtn.Content = "连接中...";
-        var ok = await _engine.ConnectManualIpAsync(ManualIpBox.Text);
-        ConnectIpBtn.Content = ok ? "已连接" : "未响应";
-        if (ok) ManualIpBox.Text = "";
-        await Task.Delay(1200);
-        ConnectIpBtn.Content = "直连";
-    }
-
-    private void RefreshUI()
-    {
-        if (_isVisualSuspended) return;
-
-        var peers = _engine.GetNearbyPeersSnapshot();
-        HeaderTitleText.Text = _engine.DeviceName;
-        LanSummaryText.Text = peers.Count > 0
-            ? $"{_engine.DisplayedLanName}  ·  {1 + peers.Count} 台在线"
-            : $"{_engine.DisplayedLanName}  ·  仅本机";
-
-        ScanBtn.BorderBrush = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : "#DCD3C3");
-        ScanIconPath.Stroke = OpticalTheme.Brush(_engine.IsScanning ? OpticalTheme.TerracottaHex : OpticalTheme.InkPrimaryHex);
-
-        var desired = new List<(string id, string alias, string platform, string subTag, PlayerState player, List<PlayerState> sources)>
-        {
-            (_engine.DeviceId, _engine.DeviceName, "windows", "本机", _engine.GetLocalPlayerSnapshot(), _engine.GetLocalSourcesSnapshot())
-        };
-        foreach (var p in peers)
-        {
-            var tag = string.IsNullOrEmpty(p.Ip) ? "局域网" : p.Ip;
-            desired.Add((p.DeviceId, p.Alias, p.Platform, tag, p.Player, p.Sources));
-        }
-
-        var desiredIds = desired.Select(d => d.id).ToHashSet();
-        var toRemove = _cards.Keys.Where(k => !desiredIds.Contains(k)).ToList();
-        foreach (var id in toRemove)
-        {
-            PlayersContainer.Children.Remove(_cards[id].Root);
-            _cards.Remove(id);
-        }
-
-        var now = ProtocolJson.NowMillis();
-        bool snap = _motionHost.CurrentTier != RenderTier.ForegroundActive;
-        var oatStyle = (Style)FindResource("OatKeycapButtonStyle");
-        var heroStyle = (Style)FindResource("HeroKeycapButtonStyle");
-
-        foreach (var item in desired)
-        {
-            if (!_cards.TryGetValue(item.id, out var card))
-            {
-                var targetId = item.id;
-                card = new PlayerDeckCard(
-                    oatStyle,
-                    heroStyle,
-                    (action, pos, sourceId) => _engine.SendCommand(targetId, action, pos, sourceId));
-                _cards[targetId] = card;
-                PlayersContainer.Children.Add(card.Root);
-            }
-            card.Update(item.alias, item.platform, item.subTag, item.player, item.sources, now, snap);
-        }
+        _exiting = true;
+        _clock.Stop();
+        _motion.Dispose();
+        _tray?.Dispose();
+        _engine.StateUpdated -= QueueRefresh;
+        _engine.Dispose();
+        base.OnClosed(e);
     }
 }
