@@ -152,7 +152,7 @@ object AndroidMediaController {
 
                 val isPlaying = pb?.state == PlaybackState.STATE_PLAYING
                 var posSec = max(0.0, (pb?.position ?: 0L) / 1000.0)
-                if (isPlaying && pb != null && pb.lastPositionUpdateTime > 0) {
+                if (isPlaying && pb.lastPositionUpdateTime > 0) {
                     val deltaSec = max(0.0, (SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime) / 1000.0)
                     val speed = if (pb.playbackSpeed > 0f) pb.playbackSpeed.toDouble() else 1.0
                     posSec += deltaSec * speed

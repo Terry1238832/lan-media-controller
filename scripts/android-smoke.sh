@@ -17,14 +17,25 @@ print((x1+x2)//2,(y1+y2)//2)
 PY
 )
 adb shell input tap "$x" "$y"
+uid=$(adb shell cmd package list packages -U "$pkg" | tr -d '\r' | awk -F'uid:' '{print $2}')
+test -n "$uid"
+assert_audio() {
+    local name=$1
+    for i in {1..8}; do
+        adb shell dumpsys audio > "checks/$name-audio.txt"
+        if grep -E "uid/pid:$uid/.*state:started" "checks/$name-audio.txt"; then return; fi
+        sleep 1
+    done
+    grep -iE "PlaybackConfiguration|uid/pid|state:started" "checks/$name-audio.txt" | head -n 15
+    return 1
+}
+# UIAutomator requires an idle window. While playing, use the audio service
+# to verify the app's actual output instead of waiting for a static timeline.
 sleep 3
-adb shell uiautomator dump /sdcard/isle.xml
-adb pull /sdcard/isle.xml checks/playing.xml
-grep -q 'content-desc="暂停"' checks/playing.xml
+adb exec-out screencap -p > checks/playing.png
+assert_audio playing
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
-sleep 2
+sleep 3
 adb exec-out screencap -p > checks/wide.png
-adb shell uiautomator dump /sdcard/isle.xml
-adb pull /sdcard/isle.xml checks/wide.xml
-grep -q 'content-desc="暂停"' checks/wide.xml
+assert_audio wide

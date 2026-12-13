@@ -11,6 +11,7 @@ permissions:
 jobs:
   build-macos:
     name: Build Native macOS Universal .dmg
+    if: github.ref_name == 'main'
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -124,6 +125,7 @@ jobs:
 
   build-ios:
     name: Build iOS device app and package unsigned IPA
+    if: github.ref_name == 'main'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -177,8 +179,8 @@ jobs:
           path: phone.png
 
   build-windows:
-    if: github.ref_name == 'main'
     name: Build Native Windows .NET 8 WPF Portable .exe
+    if: github.ref_name == 'main'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -213,7 +215,6 @@ jobs:
           path: dist/LanMediaController-v4.0.0-Windows-Portable.exe
 
   build-android:
-    if: github.ref_name == 'main'
     name: Build Native Android Kotlin .apk
     runs-on: ubuntu-latest
     steps:
@@ -241,13 +242,12 @@ jobs:
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
           done
-          cp "$ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar" dist/
 
       - name: Upload Android signing input
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/
+          path: dist/*.apk
 
       - name: Enable emulator acceleration
         if: startsWith(github.ref, 'refs/heads/codex/')

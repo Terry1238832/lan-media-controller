@@ -269,7 +269,7 @@ class MainActivity : Activity() {
         val p = session.track
         val valid = p != null && dragTarget == (session.device to (p.effectiveSourceId + "|" + p.title))
         preview = if (done || !valid) null else value
-        if (done && value != null && valid && p != null && p.duration > 0) session.command("seek", p.duration * value)
+        if (done && value != null && valid && p.duration > 0) session.command("seek", p.duration * value)
         if (done || value == null) dragTarget = null
         refresh()
     }
@@ -283,6 +283,10 @@ class MainActivity : Activity() {
     private fun command(action: String) {
         session.command(action)
         refresh()
+    }
+
+    private fun TextView.update(value: CharSequence) {
+        if (!TextUtils.equals(text, value)) text = value
     }
 
     private fun refresh() {
@@ -300,42 +304,42 @@ class MainActivity : Activity() {
             seek.progressTintList = ColorStateList.valueOf(tint)
             seek.thumbTintList = ColorStateList.valueOf(tint)
         }
-        device.text = target?.name ?: "重新连接"
+        device.update(if (target?.id == SyncEngine.deviceId) "本机" else target?.name ?: "重新连接")
         coast.seekable = length > 0
         coast.ratio = ratio
         if (preview == null) seek.progress = (ratio * 10000).roundToInt()
         seek.isEnabled = length > 0
-        elapsed.text = FormatUtil.formatSeconds(pos)
-        duration.text = if (length > 0) FormatUtil.formatSeconds(length) else "--:--"
-        source.text = p?.appName?.ifBlank { "系统播放器" } ?: "切换音源"
-        status.text = when {
+        elapsed.update(FormatUtil.formatSeconds(pos))
+        duration.update(if (length > 0) FormatUtil.formatSeconds(length) else "--:--")
+        source.update(p?.appName?.ifBlank { "系统播放器" } ?: "切换音源")
+        status.update(when {
             p == null -> " 未连接"
             p.isPlaying -> " 正在播放"
             pos > 0 -> " 已暂停"
             else -> " 准备播放"
-        }
-        title.text = when {
+        })
+        title.update(when {
             target == null -> "设备已离线"
             p == null -> "音源已断开"
             p.title.isNotBlank() -> p.title
             p.hasMedia && p.appName.isNotBlank() -> p.appName
             else -> "等待播放"
-        }
-        artist.text = when {
+        })
+        artist.update(when {
             p == null -> "请重新选择设备或音源"
             p.artist.isNotBlank() -> p.artist
             p.appName.isNotBlank() -> p.appName
             else -> "请在设备上打开播放器"
-        }
-        focusTitle.text = title.text
-        focusArtist.text = artist.text
+        })
+        focusTitle.update(title.text)
+        focusArtist.update(artist.text)
         val glyph = if (p?.isPlaying == true) Glyph.PAUSE else Glyph.PLAY
         if (play.icon != glyph) play.icon = glyph
         for (key in listOf(play, prev, next, back, ahead)) {
             key.isEnabled = p != null && (length > 0 || (key != back && key != ahead))
             key.alpha = if (key.isEnabled) 1f else .36f
         }
-        timer.text = if (session.deadline > 0) "${max(1L, (session.deadline - SystemClock.elapsedRealtime() + 59999) / 60000)}′" else ""
+        timer.update(if (session.deadline > 0) "${max(1L, (session.deadline - SystemClock.elapsedRealtime() + 59999) / 60000)}′" else "")
     }
 
     private fun choose(title: String, items: List<String>, select: (Int) -> Unit) {
