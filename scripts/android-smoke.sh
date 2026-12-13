@@ -23,7 +23,7 @@ assert_audio() {
     local name=$1
     for i in {1..8}; do
         adb shell dumpsys audio > "checks/$name-audio.txt"
-        if grep -E "uid/pid:$uid/.*state:started" "checks/$name-audio.txt"; then return; fi
+        if grep -E "AudioPlaybackConfiguration .*u(id)?/pid:$uid/.*state:started" "checks/$name-audio.txt"; then return; fi
         sleep 1
     done
     grep -iE "PlaybackConfiguration|uid/pid|state:started" "checks/$name-audio.txt" | head -n 15

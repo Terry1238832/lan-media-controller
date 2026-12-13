@@ -199,6 +199,12 @@ struct SoundIsle: View {
         }.shadow(color: .night.opacity(0.55), radius: 6)
     }
 
+    private var deviceLabel: String {
+        guard let target else { return "重新连接" }
+        if target.id == engine.deviceId { return "本机" }
+        return target.name.count > 10 ? String(target.name.prefix(9)) + "…" : target.name
+    }
+
     private var deviceMenu: some View {
         Menu {
             ForEach(devices) { item in
@@ -214,10 +220,10 @@ struct SoundIsle: View {
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "hifispeaker.2")
-                Text(target?.name ?? "重新连接").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(deviceLabel).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.caption2)
             }.frame(maxWidth: 158, minHeight: 44, alignment: .leading)
-        }.isleMenu()
+        }.isleMenu().frame(maxWidth: 158, alignment: .leading).clipped()
     }
 
     private var options: some View {
@@ -257,7 +263,7 @@ struct SoundIsle: View {
                 Text(local ? "本地声景" : (track?.appName.isEmpty == false ? track?.appName ?? "" : "系统播放器")).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }.frame(minHeight: 36)
-        }.isleMenu().frame(maxWidth: 160, alignment: .leading)
+        }.isleMenu().frame(maxWidth: 160, alignment: .leading).clipped()
     }
 
     private func details(_ compact: Bool, wide: Bool) -> some View {

@@ -125,8 +125,9 @@ struct Coast: View {
                     layers.sky.resizable()
                         .frame(width: max(w, h * 1.6), height: h)
                         .position(x: w * (portrait ? 0.38 : 0.5), y: h / 2)
-                    Ellipse().fill(Color.night.opacity(0.65))
-                        .frame(width: 620 * s, height: 72 * s).blur(radius: 14 * s)
+                    Ellipse().fill(RadialGradient(colors: [.night.opacity(0.7), .clear], center: .center,
+                                                  startRadius: 0, endRadius: 310 * s))
+                        .frame(width: 620 * s, height: 620 * s).scaleEffect(x: 1, y: 0.14)
                         .position(x: x + 20 * s, y: y + 34 * s)
                     layers.land.resizable().frame(width: 800 * s, height: 480 * s)
                         .position(x: x, y: y - 160 * s)

@@ -57,7 +57,7 @@ jobs:
           chmod +x build/macos/LanMediaController
           file build/macos/LanMediaController
 
-      - name: Assemble & Sign .app Bundle and Create Official Apple .dmg
+      - name: Sign app bundle and verify macOS disk image
         run: |
           set -euo pipefail
           APP="build/macos/LanMediaController.app"
@@ -136,7 +136,6 @@ jobs:
 
   build-ios:
     name: Build iOS device app and package unsigned IPA
-    if: github.ref_name == 'main'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -172,26 +171,30 @@ jobs:
         run: |
           set -euo pipefail
           id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for r,devs in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in devs if "iPhone" in d["name"]))')
-          xcrun simctl boot "$id" &
+          xcrun simctl boot "$id"
           xcodebuild -quiet -project ios/LanMediaController.xcodeproj -scheme LanMediaController \
             -configuration Debug -sdk iphonesimulator -destination "id=$id" -derivedDataPath build/sim build
           app=build/sim/Build/Products/Debug-iphonesimulator/LanMediaController.app
           bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
-          wait
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$app"
           xcrun simctl launch "$id" "$bundle" --preview-coast
-          sleep 8
-          xcrun simctl io "$id" screenshot --type=png phone.png
+          for delay in 8 10 15 20; do
+            sleep "$delay"
+            xcrun simctl io "$id" screenshot --type=png phone.png
+            # Wait past the black launch screen on slow simulators.
+            if [ "$(stat -f %z phone.png)" -gt 500000 ]; then exit 0; fi
+          done
+          xcrun simctl spawn "$id" log show --last 2m --predicate 'process == "LanMediaController"' | tail -n 40
+          exit 1
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: always() && startsWith(github.ref, 'refs/heads/codex/')
         with:
           name: preview-ios
           path: phone.png
 
   build-windows:
     name: Build Native Windows .NET 8 WPF Portable .exe
-    if: github.ref_name == 'main'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -227,7 +230,6 @@ jobs:
 
   build-android:
     name: Build Native Android Kotlin .apk
-    if: github.ref_name == 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
