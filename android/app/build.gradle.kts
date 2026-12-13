@@ -11,18 +11,21 @@ android {
         applicationId = "com.local.lanmediacontroller"
         minSdk = 26
         targetSdk = 34
-        versionCode = 343
-        versionName = "3.4.3"
+        versionCode = 400
+        versionName = "4.0.0"
     }
+
+    sourceSets["main"].assets.srcDirs("../../shared/Isle", "../../windows/Scenes")
+    androidResources { noCompress += "m4a" }
 
     signingConfigs {
         create("release") {
             val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: "lmc2026pass"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: error("ANDROID_KEYSTORE_PASS is required")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "lmc"
-                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: "lmc2026pass"
+                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: storePassword
             }
         }
     }
@@ -34,7 +37,7 @@ android {
             signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 signingConfigs.getByName("release")
             } else {
-                signingConfigs.getByName("debug")
+                null
             }
         }
     }

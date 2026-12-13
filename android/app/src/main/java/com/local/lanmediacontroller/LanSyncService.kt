@@ -68,8 +68,8 @@ class LanSyncService : Service() {
         }
 
         val notification = builder
-            .setContentTitle("四端局域网媒体控制器")
-            .setContentText("正在后台同步局域网房间与媒体控制")
+            .setContentTitle("声屿")
+            .setContentText("正在同步局域网设备和播放状态")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openIntent)
             .setOngoing(true)

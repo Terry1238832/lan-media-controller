@@ -1,9 +1,8 @@
-name: Sound Isle · Native builds and release
+name: Sound Isle · Build release packages
 
 on:
   push:
     branches: [ main, 'codex/**' ]
-    tags: [ 'v4.0.0' ]
   workflow_dispatch:
 
 permissions:
@@ -12,6 +11,7 @@ permissions:
 jobs:
   build-macos:
     name: Build Native macOS Universal .dmg
+    if: github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -109,6 +109,7 @@ jobs:
 
   build-ios:
     name: Build iOS device app and package unsigned IPA
+    if: github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -160,7 +161,6 @@ jobs:
           path: phone.png
 
   build-windows:
-    if: github.ref_type == 'tag' || github.ref_name == 'main'
     name: Build Native Windows .NET 8 WPF Portable .exe
     runs-on: windows-latest
     steps:
@@ -196,7 +196,6 @@ jobs:
           path: dist/LanMediaController-v4.0.0-Windows-Portable.exe
 
   build-android:
-    if: github.ref_type == 'tag' || github.ref_name == 'main'
     name: Build Native Android Kotlin .apk
     runs-on: ubuntu-latest
     steps:
@@ -214,29 +213,44 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Generate Release Signing Keystore & Build APK
+      - name: Build Android (sign separately with the private release key)
         run: |
           set -euo pipefail
-          keytool -genkeypair -v \
-            -keystore /tmp/lmc-release.jks \
-            -alias lmc \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass lmc2026pass -keypass lmc2026pass \
-            -dname "CN=LanMediaController, OU=Dev, O=Local, L=City, S=State, C=CN"
-
-          export ANDROID_KEYSTORE_PATH=/tmp/lmc-release.jks
-          export ANDROID_KEYSTORE_PASS=lmc2026pass
-          export ANDROID_KEY_ALIAS=lmc
-          export ANDROID_KEY_PASS=lmc2026pass
-
           gradle -p android assembleRelease --no-daemon
-
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v4.0.0-Android.apk
-          ls -lh dist/LanMediaController-v4.0.0-Android.apk
+          apk=dist/LanMediaController-v4.0.0-Android-Unsigned.apk
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
+          for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
+            unzip -tq "$apk" "assets/$file"
+          done
+          cp "$ANDROID_HOME/build-tools/34.0.0/lib/apksigner.jar" dist/
 
-      - name: Upload Android APK artifact
+      - name: Upload Android signing input
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/LanMediaController-v4.0.0-Android.apk
+          path: dist/
+
+      - name: Enable emulator acceleration
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          gradle -p android assembleDebug --no-daemon
+
+      - name: Check playback and layout on Android
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: bash scripts/android-smoke.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always() && startsWith(github.ref, 'refs/heads/codex/')
+        with:
+          name: preview-android
+          path: checks/
