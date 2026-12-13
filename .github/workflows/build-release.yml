@@ -1,13 +1,13 @@
-name: Build and Release Native Apps (macOS, Windows, Android)
+name: Sound Isle · Native builds and release
 
 on:
   push:
-    branches: [ main ]
-    tags: [ 'v*' ]
+    branches: [ main, 'codex/**' ]
+    tags: [ 'v4.0.0' ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           mkdir -p build/macos dist
           SDK_PATH=$(xcrun --show-sdk-path)
-          SWIFT_FILES=(macos/Sources/*.swift)
+          SWIFT_FILES=(macos/Sources/*.swift shared/*.swift)
 
           swiftc -O -parse-as-library -swift-version 5 \
             -sdk "$SDK_PATH" -target arm64-apple-macos13.0 \
@@ -66,6 +66,7 @@ jobs:
           mkdir -p "$APP/Contents/Resources/mediaremote-adapter"
 
           cp build/macos/LanMediaController "$APP/Contents/MacOS/LanMediaController"
+          cp -R shared/Isle windows/Scenes "$APP/Contents/Resources/"
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           cp "$MRA_SCRIPT" "$APP/Contents/Resources/mediaremote-adapter/mediaremote-adapter.pl"
@@ -91,35 +92,75 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v3.4.3-macOS.dmg
+            dist/LanMediaController-v4.0.0-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v3.4.3-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v4.0.0-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v3.4.3-macOS.dmg
+          ls -lh dist/LanMediaController-v4.0.0-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v3.4.3-macOS.dmg
+          path: dist/LanMediaController-v4.0.0-macOS.dmg
 
-      - name: Verify iOS Xcode Project Compiles (iphoneos)
+  build-ios:
+    name: Build iOS device app and package unsigned IPA
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile for iPhone and iPad
         run: |
           set -euo pipefail
           xcodebuild \
             -project ios/LanMediaController.xcodeproj \
             -scheme LanMediaController \
             -configuration Release \
+            -derivedDataPath build/ios \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM="" \
             build
+          mkdir -p Payload dist
+          cp -R build/ios/Build/Products/Release-iphoneos/LanMediaController.app Payload/
+          for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
+            test -s "Payload/LanMediaController.app/$f"
+          done
+          zip -qry dist/LanMediaController-v4.0.0-iOS-Unsigned.ipa Payload
+          unzip -tq dist/*.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/*.ipa
+
+      - name: Check iPhone layout on simulator
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        run: |
+          set -euo pipefail
+          id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for r,devs in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in devs if "iPhone" in d["name"]))')
+          xcrun simctl boot "$id"
+          xcodebuild -quiet -project ios/LanMediaController.xcodeproj -scheme LanMediaController \
+            -configuration Debug -sdk iphonesimulator -destination "id=$id" -derivedDataPath build/sim build
+          app=build/sim/Build/Products/Debug-iphonesimulator/LanMediaController.app
+          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" "$app"
+          xcrun simctl launch "$id" "$bundle" --preview-coast
+          sleep 5
+          xcrun simctl io "$id" screenshot --type=png phone.png
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        with:
+          name: preview-ios
+          path: phone.png
 
   build-windows:
+    if: github.ref_type == 'tag' || github.ref_name == 'main'
     name: Build Native Windows .NET 8 WPF Portable .exe
     runs-on: windows-latest
     steps:
@@ -130,6 +171,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Check Windows playback, layout and networking
+        run: dotnet run --project tests/WindowsChecks -c Release -r win-x64
 
       - name: Publish Single-File Portable EXE
         shell: pwsh
@@ -142,16 +186,17 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v3.4.3-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v3.4.3-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v4.0.0-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v4.0.0-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v3.4.3-Windows-Portable.exe
+          path: dist/LanMediaController-v4.0.0-Windows-Portable.exe
 
   build-android:
+    if: github.ref_type == 'tag' || github.ref_name == 'main'
     name: Build Native Android Kotlin .apk
     runs-on: ubuntu-latest
     steps:
@@ -187,58 +232,11 @@ jobs:
           gradle -p android assembleRelease --no-daemon
 
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v3.4.3-Android.apk
-          ls -lh dist/LanMediaController-v3.4.3-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist/LanMediaController-v4.0.0-Android.apk
+          ls -lh dist/LanMediaController-v4.0.0-Android.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/LanMediaController-v3.4.3-Android.apk
-
-  publish-release:
-    name: Publish GitHub Pre-release
-    needs: [build-macos, build-windows, build-android]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all platform builds
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Create or update Pre-release v3.4.3-alpha.1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ls -lh release-assets/
-          TAG="v3.4.3-alpha.1"
-          cat <<'EOF' > /tmp/release_notes.md
-          ## 四端局域网媒体控制器 v3.4.3-alpha.1（修复 iOS / macOS 远程控制 3–4 秒高延迟）
-
-          彻底解除 iOS 与 macOS 串行网络队列被 UDP 阻塞读死锁的问题，远程暂停/播放恢复为毫秒级直连响应（**iPhone 请拉取最新 `main` 后用 Xcode 重新安装**）：
-          - **修复 iOS / macOS `netQueue` 串行饿死**：此前 `startUDP()` 的阻塞式 `Darwin.recvfrom(...)` 死循环占用串行队列 `netQueue`，把 `NWListener` 入站 HTTP 服务、UDP 广播发送与网卡信息刷新全部堵死，导致每次控制都先苦等 2.5s 直连超时再走下一轮 1.5s 心跳捎带。现已拆分为独立 `udpRecvQueue`、`.userInitiated` 优先级 `httpQueue` 与 `netQueue`；
-          - **零空等双路下发**：四端点击控制时先立即写入 `pendingOutgoingCmds` 再并发直连 HTTP（Windows 单次指令超时收紧至 1s），直连返回 200 立即摘除，服务端按 `cmdId` 严格去重，即使跨单向防火墙也不再先空等超时；
-          - **明确 `pause` / `play` 指令**：四端主控键按当前显示状态发送明确的 `"pause"` 或 `"play"`，避免弱网或连点两次 `toggle` 互相抵消；
-          - **iOS 执行链路降延迟**：私有 `MRMediaRemoteSendCommand` 移至后台队列异步调用，打断策略探测间隔由 `0.28s` 缩短至 `0.15s` 并记住上次生效的模式，同时心跳 `Timer` 加入 `.common` RunLoop 模式并收紧合并容差。
-          EOF
-          sed -i 's/^          //' /tmp/release_notes.md
-
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v3.4.3-alpha.1 (修复 iOS/macOS 远程控制高延迟)" --notes-file /tmp/release_notes.md --prerelease
-            gh release upload "$TAG" \
-              release-assets/LanMediaController-v3.4.3-macOS.dmg \
-              release-assets/LanMediaController-v3.4.3-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.3-Android.apk \
-              --repo "${{ github.repository }}" --clobber
-          else
-            gh release create "$TAG" \
-              release-assets/LanMediaController-v3.4.3-macOS.dmg \
-              release-assets/LanMediaController-v3.4.3-Windows-Portable.exe \
-              release-assets/LanMediaController-v3.4.3-Android.apk \
-              --repo "${{ github.repository }}" \
-              --title "v3.4.3-alpha.1 (修复 iOS/macOS 远程控制高延迟)" \
-              --notes-file /tmp/release_notes.md \
-              --prerelease
-          fi
+          path: dist/LanMediaController-v4.0.0-Android.apk

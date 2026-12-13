@@ -19,5 +19,6 @@
   <ItemGroup>
     <Resource Include="Scenes/*.jpg" />
     <InternalsVisibleTo Include="WindowsChecks" />
+    <InternalsVisibleTo Include="ExportIsle" />
   </ItemGroup>
 </Project>

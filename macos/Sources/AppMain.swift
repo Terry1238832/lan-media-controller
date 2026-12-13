@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .aqua)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
 
         if let icnsPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let icon = NSImage(contentsOfFile: icnsPath) {
@@ -18,14 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            btn.image = NSImage(systemSymbolName: "opticaldisc", accessibilityDescription: "黑胶聆听室")
+            btn.image = NSImage(systemSymbolName: "sun.horizon.fill", accessibilityDescription: "声屿")
             btn.action = #selector(showMainWindow)
             btn.target = self
         }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开聆听室", action: #selector(showMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "打开声屿", action: #selector(showMainWindow), keyEquivalent: "o"))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 黑胶聆听室", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 声屿", action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
         self.statusItem = item
 
@@ -80,7 +80,7 @@ struct LanMediaControllerApp: App {
     @StateObject private var lifecycle = RenderLifecycle()
 
     var body: some Scene {
-        WindowGroup("黑胶聆听室 · 局域网媒体控制") {
+        WindowGroup("声屿") {
             ContentView(engine: engine, lifecycle: lifecycle)
                 .onAppear {
                     lifecycle.onTierChanged = { tier in
@@ -105,6 +105,9 @@ struct LanMediaControllerApp: App {
                     }
                 }
         }
+        .defaultSize(width: 1060, height: 686)
         .windowResizability(.contentMinSize)
+        .windowStyle(.hiddenTitleBar)
+        .commands { CommandGroup(replacing: .newItem) {} }
     }
 }

@@ -17,6 +17,8 @@ tests/WindowsChecks/bin/
 tests/WindowsChecks/obj/
 tools/Horizon/obj/
 tools/Horizon/bin/
+tools/ExportIsle/bin/
+tools/ExportIsle/obj/
 
 # Android / Gradle
 android/.gradle/
