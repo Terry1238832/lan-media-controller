@@ -43,6 +43,9 @@ struct SoundIsle: View {
     @State private var device = ""
     @State private var source = ""
     @State private var preview: Double?
+    #if os(iOS)
+    @State private var choosingScene = false
+    #endif
     @State private var settings = false
     @State private var focus = false
     @State private var sleep: Task<Void, Never>?
@@ -155,6 +158,24 @@ struct SoundIsle: View {
                 }
             }
             .frame(width: w, height: h, alignment: .top)
+            #if os(iOS)
+            .accessibilityHidden(choosingScene)
+            .overlay {
+                ZStack(alignment: .topTrailing) {
+                    if choosingScene {
+                        Color.clear.ignoresSafeArea().contentShape(Rectangle())
+                            .onTapGesture { choosingScene = false }
+                            .accessibilityHidden(true)
+                        sceneChoices
+                            .padding(.top, compact ? 48 : 57)
+                            .padding(.trailing, edge + 44)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: choosingScene)
+            }
+            .onChange(of: active) { if !$0 { choosingScene = false } }
+            #endif
         }
         .background(Color.night.ignoresSafeArea())
         .foregroundStyle(Color.shell).tint(scene.tint)
@@ -178,10 +199,21 @@ struct SoundIsle: View {
 
     private func header(_ compact: Bool) -> some View {
         HStack(spacing: 0) {
-            IsleLogo()
+            IsleLogo().shadow(color: .night.opacity(0.55), radius: 6)
             Text("声屿").font(.system(size: 23, weight: .bold)).padding(.leading, 8)
+                .shadow(color: .night.opacity(0.55), radius: 6)
             Spacer()
             if compact { deviceMenu; options }
+            #if os(iOS)
+            // Keep the trigger in the scene. A lifted menu preview can leave a
+            // rectangular shadow around its entire hit area after dismissal.
+            Button { choosingScene.toggle() } label: {
+                sceneLabel.frame(height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("切换海景")
+            .accessibilityValue(scene.name)
+            .accessibilityIdentifier("scene-picker")
+            #else
             Menu {
                 ForEach(Seascape.allCases) { item in
                     Button { coast = item.id } label: {
@@ -189,15 +221,57 @@ struct SoundIsle: View {
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "mountain.2")
-                    Text(scene.name).font(.subheadline)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.frame(height: 44)
+                sceneLabel.frame(height: 44)
             }.isleMenu().fixedSize()
+            #endif
             icon("gearshape", "设置") { settings = true }
-        }.shadow(color: .night.opacity(0.55), radius: 6)
+        }
     }
+
+    private var sceneLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "mountain.2")
+            Text(scene.name).font(.subheadline).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2)
+        }
+        .shadow(color: .night.opacity(0.55), radius: 6)
+    }
+
+    #if os(iOS)
+    private var sceneChoices: some View {
+        VStack(spacing: 0) {
+            ForEach(Seascape.allCases) { item in
+                if item != .amber { Divider().padding(.leading, 43) }
+                Button {
+                    coast = item.id
+                    choosingScene = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.symbol).frame(width: 24).foregroundStyle(item.tint)
+                        Text(item.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        if item == scene {
+                            Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(item.tint)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("scene-\(item.file)")
+                .accessibilityAddTraits(item == scene ? .isSelected : [])
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(width: 190)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.15)).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { choosingScene = false }
+    }
+    #endif
 
     private var deviceLabel: String {
         guard let target else { return "重新连接" }
@@ -276,8 +350,9 @@ struct SoundIsle: View {
             }.font(.subheadline.weight(.semibold)).foregroundStyle(scene.tint)
             Text(title).font(.system(size: compact ? 23 : (wide ? 46 : 36), weight: .bold))
                 .lineLimit(1).minimumScaleFactor(0.65)
-            if !compact { Text(artist).font(.body).opacity(0.81).lineLimit(1) }
-        }.frame(maxWidth: .infinity, alignment: .leading).shadow(color: .night, radius: 9)
+                .shadow(color: .night, radius: 9)
+            if !compact { Text(artist).font(.body).opacity(0.81).lineLimit(1).shadow(color: .night, radius: 9) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var timeline: some View {

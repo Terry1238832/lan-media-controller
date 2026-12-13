@@ -4,6 +4,13 @@ import AVFoundation
 enum Seascape: Int, CaseIterable, Identifiable {
     case amber, polar, blue
     var id: Int { rawValue }
+    var symbol: String {
+        switch self {
+        case .amber: return "sun.horizon.fill"
+        case .polar: return "moon.stars.fill"
+        case .blue: return "cloud.sun.fill"
+        }
+    }
     var file: String { ["Amber", "Polar", "Blue"][id] }
     var name: String { ["落日航线", "极光之夜", "晴空海岸"][id] }
     var artist: String { ["海浪与钢琴", "夜雨与弦乐", "微风与风铃"][id] }

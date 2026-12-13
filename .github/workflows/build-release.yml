@@ -174,33 +174,26 @@ jobs:
           name: ios-ipa
           path: dist/*.ipa
 
-      - name: Check iPhone layout on simulator
+      - name: Exercise the scene picker and check its background
         if: inputs.previews
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           set -euo pipefail
           id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for r,devs in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in devs if "iPhone" in d["name"]))')
-          xcrun simctl boot "$id"
           xcodebuild -quiet -project ios/LanMediaController.xcodeproj -scheme LanMediaController \
-            -configuration Debug -sdk iphonesimulator -destination "id=$id" -derivedDataPath build/sim build
-          app=build/sim/Build/Products/Debug-iphonesimulator/LanMediaController.app
-          bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
-          xcrun simctl bootstatus "$id" -b
-          xcrun simctl install "$id" "$app"
-          xcrun simctl launch "$id" "$bundle" --preview-coast
-          for delay in 8 10 15 20; do
-            sleep "$delay"
-            xcrun simctl io "$id" screenshot --type=png phone.png
-            # Wait past the black launch screen on slow simulators.
-            if [ "$(stat -f %z phone.png)" -gt 500000 ]; then exit 0; fi
-          done
-          xcrun simctl spawn "$id" log show --last 2m --predicate 'process == "LanMediaController"' | tail -n 40
-          exit 1
+            -configuration Debug -sdk iphonesimulator -destination "id=$id" -derivedDataPath build/sim \
+            -parallel-testing-enabled NO -resultBundlePath build/Picker.xcresult \
+            -only-testing:IsleUITests test
+
+      - name: Export iPhone screenshots
+        if: always() && inputs.previews
+        run: |
+          xcrun xcresulttool export attachments --path build/Picker.xcresult --output-path build/screenshots
       - uses: actions/upload-artifact@v4
         if: always() && inputs.previews
         with:
           name: preview-ios
-          path: phone.png
+          path: build/screenshots/
 
   build-windows:
     name: Build Native Windows .NET 8 WPF Portable .exe
