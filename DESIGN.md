@@ -1,6 +1,14 @@
-# Listening Room
+# Sound Isle
 
-## Windows 3.5
+## Sound Isle · Windows 4.0
+
+The window is a panoramic scene. Keep the top row for landscape and window controls. The lower left holds the selected device, the center holds transport controls, and the lower right holds the sleep timer and immersion switch. Keep track metadata against the shaded part of the water. The miniature player keeps track, time, and transport controls visible.
+
+`tools/Horizon` generates three skies, distant terrain and water from deterministic noise, reflection and color functions. The native WPF scene builds the lighthouse, cottages, trees, rocks, jetty and sailing boat as triangle meshes. The bird and light layer uses the projected lantern position. Map playback time to the boat's path between 11.5% and 57% of the view width. Keep preview gestures local until release and cancel pending input on source changes.
+
+Stop foreground rendering while minimized, out of focus, in static or miniature mode, or with a panel open. The timer and transport remain independent from rendering. The local soundscapes opt into playback and never use the LAN command path.
+
+## Windows 3.5 (historical)
 
 The left column contains the device list, manual connection, local address and settings. Below 730 logical pixels the device picker moves above the player. The selected device owns one deck and retains its selected source while that source is available.
 

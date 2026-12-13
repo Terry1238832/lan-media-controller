@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -24,6 +25,7 @@ internal static class Program
         try
         {
             Run(args.FirstOrDefault());
+            if (args.Contains("--audio")) CheckAudio();
             return 0;
         }
         catch (Exception ex)
@@ -31,6 +33,37 @@ internal static class Program
             Console.Error.WriteLine(ex);
             return 1;
         }
+    }
+
+    private static void CheckAudio()
+    {
+        using var sound = new Soundscape { Volume = 0 };
+        bool failed = false;
+        sound.Failed += ex => { failed = true; Console.Error.WriteLine(ex); };
+        var loop = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        int stage = 0, ticks = 0;
+        timer.Tick += (_, _) =>
+        {
+            if (failed || ++ticks > 200) loop.Continue = false;
+            if (sound.Loading || failed) return;
+            if (stage == 0 && sound.Current.Position > .05)
+            {
+                stage = 1;
+                _ = sound.PlayAsync(22);
+            }
+            else if (stage == 1 && sound.Current.Position > 21)
+            {
+                sound.Pause();
+                stage = 2;
+                loop.Continue = false;
+            }
+        };
+        Dispatcher.CurrentDispatcher.InvokeAsync(() => sound.PlayAsync());
+        timer.Start();
+        Dispatcher.PushFrame(loop);
+        timer.Stop();
+        Check(!failed && stage == 2 && !sound.Playing, "Muted media backend opened, advanced, sought and paused");
     }
 
     private static void Run(string? output)
@@ -52,19 +85,51 @@ internal static class Program
         var mac = new DeviceRecord { DeviceId = "mac", Alias = "MacBook Air", Platform = "macos" };
         var others = new[] { local, phone, mac };
         window.Present(new[] { local }, "Wi-Fi", "192.168.1.28", false);
-        Check(!deck.Play.IsEnabled && !deck.Timeline.IsEnabled, "Empty player has no active transport");
+        Check(deck.Play.IsEnabled && !deck.Active.IsPlaying && deck.Active.SourceId == Soundscape.Id, "Idle offers local sound, no autoplay");
         Render(window, 878, 609, output, "idle");
+        for (int trackIndex = 0; trackIndex < 3; trackIndex++)
+        {
+            using var samples = new MemoryStream();
+            Composer.Write(samples, trackIndex, 12);
+            var bytes = samples.GetBuffer();
+            var data = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(bytes.AsSpan(44, (int)samples.Length - 44));
+            long energy = 0;
+            int peak = 0;
+            foreach (short sample in data) { energy += (long)sample * sample; peak = Math.Max(peak, Math.Abs((int)sample)); }
+            Check(energy / data.Length > 10000 && peak < 32767 && data.Length == 12 * Composer.Rate * 2, $"Stereo soundscape {trackIndex + 1}, finite level, no clipping");
+        }
 
-        var track = new PlayerState { SourceId = "music", AppName = "Apple Music", Title = "山间来信",
-            Artist = "林间回声", Position = 108, Duration = 263, IsPlaying = true, HasMedia = true };
+        var track = new PlayerState
+        {
+            SourceId = "music",
+            AppName = "Apple Music",
+            Title = "山间来信",
+            Artist = "林间回声",
+            Position = 108,
+            Duration = 263,
+            IsPlaying = true,
+            HasMedia = true
+        };
         local.Player = track;
         local.Sources = new() { new PlayerState { SourceId = "browser", AppName = "Edge", HasMedia = true }, track };
         var copy = local.Snapshot();
         copy.Sources[1].Title = "Other";
         Check(local.Sources[1].Title == "山间来信", "Independent snapshot");
         window.Present(others, "Wi-Fi", "192.168.1.28", false);
-        Check(deck.TrackTitle.Text == track.Title && deck.NeedsAnimation, "Select playing source");
-        Render(window, 878, 609, output, "listening");
+        Check(deck.TrackTitle.Text == track.Title && deck.Active.IsPlaying, "Select playing source");
+        Render(window, 1060, 686, output, "listening");
+        window.ChangeScene(1);
+        window.Landscape.Look(-.75);
+        window.Landscape.Advance(1.4, true);
+        Render(window, 1060, 686, output, "night");
+        window.ChangeScene(2);
+        Render(window, 1060, 686, output, "day");
+        window.ChangeScene(0);
+        window.MiniBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Render(window, 434, 162, output, "mini");
+        Check(window.Topmost && window.Deck.Output.Visibility == Visibility.Collapsed, "Pinned mini player");
+        window.MiniBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!window.Topmost, "Restore normal player");
         Render(window, 400, 446, output, "compact");
         Render(window, 420, 800, output, "portrait");
         Render(window, 1100, 455, output, "wide");
@@ -72,7 +137,20 @@ internal static class Program
         window.DeviceNameBox.Text = local.Alias;
         window.ConnectStatus.Text = "例如 192.168.1.12";
         Render(window, 878, 609, output, "settings");
+        window.Preferences.Visibility = Visibility.Collapsed;
+        window.DevicePanel.Visibility = Visibility.Visible;
+        window.PanelTitle.Text = "播放设备";
+        Render(window, 878, 609, output, "devices");
+        window.DevicePanel.Visibility = Visibility.Collapsed;
+        window.ScenePanel.Visibility = Visibility.Visible;
+        window.BackToMedia.Visibility = Visibility.Collapsed;
+        window.PanelTitle.Text = "风景与声景";
+        Render(window, 878, 609, output, "scenes");
         window.SettingsSheet.Visibility = Visibility.Collapsed;
+        window.ArmAlarm(TimeSpan.FromMinutes(5));
+        Check(!string.IsNullOrEmpty(window.Deck.TimerText.Text), "Sleep countdown armed");
+        window.Present(new[] { phone }, "Wi-Fi", "192.168.1.28", false);
+        Check(string.IsNullOrEmpty(window.Deck.TimerText.Text), "Cancel sleep countdown on device change");
 
         var commands = new List<(string action, double seconds, string id)>();
         // Exercise a detached deck to keep tests independent of the real media controller.
@@ -85,6 +163,18 @@ internal static class Program
         Check(commands.Single() == ("pause", 0, "music"), "Pause targets the displayed source");
         deck.Timeline.Value = 75;
         Check(commands.Last() == ("seek", 75, "music"), "Keyboard seek targets active source");
+        int beforeDrag = commands.Count;
+        deck.Sail(.25);
+        deck.Sail(.5);
+        Check(commands.Count == beforeDrag && deck.PositionLabel.Text == "02:11", "Boat drag previews without sending commands");
+        deck.EndSail(true);
+        Check(commands.Count == beforeDrag + 1 && commands.Last() == ("seek", 131.5, "music"), "Boat commits one targeted seek");
+        deck.Sail(.75);
+        deck.UpdatePlayer(phone, true);
+        deck.EndSail(true);
+        Check(commands.Count == beforeDrag + 1 && !deck.Sailing, "Device change cancels the drag");
+        Check(Coast.ProgressAt(-8, 900) == 0 && Coast.ProgressAt(1000, 900) == 1, "Clamp both ends of sailing path");
+        deck.UpdatePlayer(local, true);
         track.Position = 260;
         deck.UpdatePlayer(local, true);
         deck.Forward.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -99,7 +189,7 @@ internal static class Program
         deck.UpdatePlayer(local, true);
         Check(deck.PositionLabel.Text == "07:20" && !deck.Timeline.IsEnabled && deck.DurationLabel.Text == "--:--",
             "Unknown duration retains elapsed time beyond 5 minutes");
-        Check(!deck.NeedsAnimation, "Paused player stops rendering");
+        Check(!deck.Active.IsPlaying, "Paused player");
         deck.SelectSource("browser");
         Check(deck.AppLabel.Text == "Edge", "Manual source choice");
         deck.UpdatePlayer(phone, true);
@@ -115,23 +205,23 @@ internal static class Program
         window.Present(others, "未连接局域网", "", false);
         Render(window, 400, 446, output, "long-names");
         window.Present(new[] { phone }, "Wi-Fi", "192.168.1.28", false);
-        Check(!window.Deck.Play.IsEnabled, "Lost peer falls back to remaining device");
+        Check(window.Deck.DeviceLabel.Text == phone.Alias, "Lost peer falls back to remaining device");
         window.Close();
     }
 
     private static void Render(MainWindow window, int width, int height, string? output, string name)
     {
-        window.Width = width + 16;
-        window.Height = height + 39;
+        window.Width = width;
+        window.Height = height;
         window.Measure(new Size(window.Width, window.Height));
         window.Arrange(new Rect(0, 0, window.Width, window.Height));
         var content = (FrameworkElement)window.Content;
         content.Measure(new Size(width, height));
         content.Arrange(new Rect(0, 0, width, height));
         content.UpdateLayout();
-        Console.WriteLine($"{name}: {window.Deck.Turntable.ActualWidth} x {window.Deck.Turntable.ActualHeight}, rail {window.Deck.Timeline.ActualWidth}");
-        Check(window.CompactBar.Visibility == (width < 730 ? Visibility.Visible : Visibility.Collapsed)
-            && window.Deck.Turntable.ActualHeight > 100 && window.Deck.Timeline.ActualWidth > 120, name + " layout");
+        Console.WriteLine($"{name}: {window.Landscape.ActualWidth} x {window.Landscape.ActualHeight}, rail {window.Deck.Timeline.ActualWidth}");
+        Check(window.Deck.DeviceLabel.Visibility == (width < 735 ? Visibility.Collapsed : Visibility.Visible)
+            && window.Landscape.ActualHeight > 100 && window.Deck.Timeline.ActualWidth > 120, name + " layout");
         if (output == null) return;
         Directory.CreateDirectory(output);
         var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);

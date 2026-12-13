@@ -15,6 +15,8 @@ windows/bin/
 windows/obj/
 tests/WindowsChecks/bin/
 tests/WindowsChecks/obj/
+tools/Horizon/obj/
+tools/Horizon/bin/
 
 # Android / Gradle
 android/.gradle/
