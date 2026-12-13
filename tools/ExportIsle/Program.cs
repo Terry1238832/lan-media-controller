@@ -38,6 +38,9 @@ internal static class Program
         }
         Render("Sail", new IslandModel(0).Sailboat(), 96, 96, 86, 4);
         File.WriteAllBytes("ios/LanMediaController/Assets.xcassets/AppIcon.appiconset/icon-1024.png", Icon.Png(1024, true));
+        Icon.Write("assets/app.ico");
+        foreach (int size in new[] { 64, 192, 512, 1024 })
+            File.WriteAllBytes($"assets/icon-{size}.png", Icon.Png(size));
         const string res = "android/app/src/main/res/mipmap-";
         File.WriteAllBytes(res + "xxhdpi/ic_launcher.png", Icon.Png(144));
         File.WriteAllBytes(res + "xxxhdpi/ic_launcher.png", Icon.Png(192));

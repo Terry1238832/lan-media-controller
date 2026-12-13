@@ -8,38 +8,14 @@ The window is a panoramic scene. Keep the top row for landscape and window contr
 
 Stop foreground rendering while minimized, out of focus, in static or miniature mode, or with a panel open. The timer and transport remain independent from rendering. The local soundscapes opt into playback and never use the LAN command path.
 
-## Windows 3.5 (historical)
+## Mobile and macOS
 
-The left column contains the device list, manual connection, local address and settings. Below 730 logical pixels the device picker moves above the player. The selected device owns one deck and retains its selected source while that source is available.
+Android draws the coast in a native Canvas. Apple platforms share SwiftUI views in `shared/Coast.swift` and `shared/SoundIsle.swift`. In portrait, reserve space for the title, transport and device controls. Crop the sky around the sun, put the lighthouse at 85% of the width and keep the sail clear of the jetty. Short landscape layouts place device controls at the top. Wide windows center transport between the device picker and timer.
 
-The dark green sidebar (#193A34) contrasts with a warm paper surface (#F8F6EF). The wooden plinth, record, label, arm and meter use scalable WPF drawing layers. The needle indicates elapsed track percentage. The amber light follows playback. Rotation and arm motion stop when the window loses focus, is minimized or is hidden. A paused deck releases its frame callback once the arm parks.
+The three scenes share the JPEG skies from `windows/Scenes`. The exporter projects the same island mesh and sail used by WPF onto transparent layers, with a waterline at 400 of 480 design units and the lantern 299 units above it. Each platform animates the beam, birds and sail independently. Honor reduced motion, background state and the static-scene preference.
 
-## Original cross-platform design (v3.3)
+The original loops are 96 seconds long. Windows synthesizes and caches them at first use. Other platforms bundle AAC encodings from the same deterministic composer. The loops stay on the local device and never autoplay at launch.
 
-Inspired by curated editorial and tactile craft systems in `VoltAgent/awesome-design-md` (Anthropic/Claude warm ivory paper, Oura editorial serif pairing, PostHog physical keycap tactility) and Braun/Dieter Rams acoustic hardware.
+## Regeneration
 
-## Visual Thesis
-A warm, tactile, analog-inspired listening console on ivory rag paper (`#F4EFE6`). Rejects generic cold blue-and-white SaaS templates in favor of physical craft: a live spinning vinyl turntable platter with an articulated tonearm per device, editorial serif track typography, precision brass-and-terracotta vernier tape scrubbing, and sculpted physical keycap transport controls.
-
-## Color Tokens
-- **Canvas (Warm Rag Paper)**: `#F4EFE6`
-- **Deck Surface (Warm Ivory Card)**: `#FFFDF8` -> `#FBF8F1` subtle vertical paper sheen
-- **Recessed Well (Oat Linen)**: `#ECE5D8`
-- **Hairline Border (Warm Sand)**: `#E2DACB` (active playing border: `#D99375`)
-- **Primary Ink (Deep Espresso)**: `#1C1917`
-- **Secondary Ink (Warm Stone)**: `#635C52`
-- **Muted Ink (Ash Linen)**: `#968E82`
-- **Primary Accent (Terracotta Coral)**: `#D9653B` (light `#E7815A`, deep `#BC4D26`)
-- **Online Status Accent (Botanical Sage)**: `#4B8361`
-- **Vinyl Platter**: `#221F1D` matte espresso charcoal with `#2F2B28` engraved grooves & warm specular highlight
-
-## Typography
-- **Track Hero Title**: Editorial Serif (`Georgia` / SF `New York` / Android `Typeface.SERIF`) — `18.5–19pt`, crisp contrast in `#1C1917`
-- **UI & Hardware Meta**: Clean Sans (`Segoe UI Variable` / `SF Pro` / `Roboto`), quiet uppercase tracked metadata (`11pt`)
-- **Timecodes & LAN IP**: Tabular Monospace (`Consolas` / `.monospacedDigit()` / `tnum`) — zero horizontal jitter
-
-## Motion & Strict Foreground-Only Lifecycle
-- **Vinyl Platter**: Smooth 33⅓ RPM rotation (`~110°/sec` calm visual cadence) ONLY when playing and window/app is in active foreground.
-- **Articulated Tonearm**: Spring-damped pivot from parked resting angle (`-26°`) onto the vinyl groove (`+3°`) when playback starts; pivots cleanly back to rest when paused.
-- **Vernier Tape Scrubber**: 45 rhythmic precision ticks (every 5th tall, cosine fade-out on outer 18%), exponentially damped ivory-and-terracotta playhead puck.
-- **Background Zero-Load Guarantee**: Moving to background / tray / menu bar / minimized immediately cancels all 60fps frame callbacks, stops UI timers, and unmounts animated deck views while keeping low-power LAN sync sockets alive.
+From the repository root on Windows with .NET 8, run `dotnet run --project tools/Horizon -c Release` to regenerate the sky plates and Windows icon. Run `dotnet run --project tools/ExportIsle -c Release` for the native layers and launcher icons. Append `-- C:\path\to\ffmpeg.exe` to regenerate the audio tracks too.

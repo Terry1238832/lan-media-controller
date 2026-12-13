@@ -2,8 +2,13 @@ name: Sound Isle · Build release packages
 
 on:
   push:
-    branches: [ main, 'codex/**' ]
+    branches: [ main ]
   workflow_dispatch:
+    inputs:
+      previews:
+        description: Run simulator playback and capture native previews
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -54,6 +59,7 @@ jobs:
             build/macos/LanMediaController-arm64 \
             build/macos/LanMediaController-x86_64 \
             -output build/macos/LanMediaController
+          lipo build/macos/LanMediaController -verify_arch arm64 x86_64
           chmod +x build/macos/LanMediaController
           file build/macos/LanMediaController
 
@@ -66,6 +72,9 @@ jobs:
 
           cp build/macos/LanMediaController "$APP/Contents/MacOS/LanMediaController"
           cp -R shared/Isle windows/Scenes "$APP/Contents/Resources/"
+          for file in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
+            test -s "$APP/Contents/Resources/$file"
+          done
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           cp "$MRA_SCRIPT" "$APP/Contents/Resources/mediaremote-adapter/mediaremote-adapter.pl"
@@ -107,7 +116,7 @@ jobs:
           path: dist/LanMediaController-v4.0.0-macOS.dmg
 
       - name: Render native macOS preview
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: inputs.previews
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -129,7 +138,7 @@ jobs:
           wait "$pid"
           test -s mac.png
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: inputs.previews
         with:
           name: preview-mac
           path: mac.png
@@ -166,7 +175,7 @@ jobs:
           path: dist/*.ipa
 
       - name: Check iPhone layout on simulator
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: inputs.previews
         timeout-minutes: 12
         run: |
           set -euo pipefail
@@ -188,7 +197,7 @@ jobs:
           xcrun simctl spawn "$id" log show --last 2m --predicate 'process == "LanMediaController"' | tail -n 40
           exit 1
       - uses: actions/upload-artifact@v4
-        if: always() && startsWith(github.ref, 'refs/heads/codex/')
+        if: always() && inputs.previews
         with:
           name: preview-ios
           path: phone.png
@@ -264,7 +273,7 @@ jobs:
           path: dist/*.apk
 
       - name: Enable emulator acceleration
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: inputs.previews
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -272,7 +281,7 @@ jobs:
           gradle -p android assembleDebug --no-daemon
 
       - name: Check playback and layout on Android
-        if: startsWith(github.ref, 'refs/heads/codex/')
+        if: inputs.previews
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -282,7 +291,7 @@ jobs:
           script: bash scripts/android-smoke.sh
 
       - uses: actions/upload-artifact@v4
-        if: always() && startsWith(github.ref, 'refs/heads/codex/')
+        if: always() && inputs.previews
         with:
           name: preview-android
           path: checks/
