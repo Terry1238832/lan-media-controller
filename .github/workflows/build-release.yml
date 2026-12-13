@@ -11,7 +11,6 @@ permissions:
 jobs:
   build-macos:
     name: Build Native macOS Universal .dmg
-    if: github.ref_name == 'main'
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -116,7 +115,19 @@ jobs:
           swiftc -D ISLE_PREVIEW -parse-as-library -swift-version 5 macos/Sources/*.swift shared/*.swift \
             -o "$app/Contents/MacOS/LanMediaController"
           codesign --force --deep --sign - "$app"
-          "$app/Contents/MacOS/LanMediaController" "$PWD/mac.png"
+          ISLE_RESULT="$PWD/mac.png" "$app/Contents/MacOS/LanMediaController" -ApplePersistenceIgnoreState YES &
+          pid=$!
+          for i in {1..24}; do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            sample "$pid" 2 -file sample.txt || true
+            head -n 90 sample.txt || true
+            exit 1
+          fi
+          wait "$pid"
+          test -s mac.png
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/heads/codex/')
         with:
@@ -216,6 +227,7 @@ jobs:
 
   build-android:
     name: Build Native Android Kotlin .apk
+    if: github.ref_name == 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
