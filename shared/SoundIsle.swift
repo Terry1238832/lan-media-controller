@@ -102,14 +102,17 @@ struct SoundIsle: View {
             let wide = w >= 730 && h >= 470
             let edge = min(60, max(17, w * 0.052))
             let top = geo.safeAreaInsets.top
-            let reserved: CGFloat = compact ? 130 : (wide ? 250 : 310)
+            let reserved: CGFloat = compact ? 128 : (wide ? 250 : 306)
             let skyHeight = focus ? h + top + geo.safeAreaInsets.bottom :
                 min(h + top + geo.safeAreaInsets.bottom, max((h + top) * 0.68, (h + top - reserved) / 0.59))
             ZStack(alignment: .top) {
-                Color.night.ignoresSafeArea()
-                Coast(scene: scene, ratio: ratio, animated: active && !still && !reduceMotion && !settings,
-                      seekable: duration > 0, focus: focus, seek: scrub)
-                    .frame(width: w, height: skyHeight).offset(y: -top)
+                Color.night
+                    .frame(width: w, height: h)
+                    .overlay(alignment: .top) {
+                        Coast(scene: scene, ratio: ratio, animated: active && !still && !reduceMotion && !settings,
+                              seekable: duration > 0, focus: focus, seek: scrub)
+                            .frame(width: w, height: skyHeight).offset(y: -top)
+                    }
                 if focus {
                     VStack {
                         HStack {
@@ -127,7 +130,7 @@ struct SoundIsle: View {
                         if compact {
                             HStack(spacing: 12) {
                                 details(true, wide: false)
-                                transport(true).frame(maxWidth: 310)
+                                transport(true).frame(width: min(310, w * 0.47))
                             }
                             timeline
                         } else {
@@ -148,6 +151,7 @@ struct SoundIsle: View {
                     .padding(.horizontal, edge)
                     .padding(.top, compact ? 0 : 9)
                     .padding(.bottom, compact ? 2 : (wide ? 24 : 12))
+                    .frame(width: w, height: h)
                 }
             }
             .frame(width: w, height: h, alignment: .top)

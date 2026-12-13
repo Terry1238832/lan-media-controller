@@ -132,12 +132,14 @@ struct Coast: View {
                         .position(x: x, y: y - 160 * s)
                     TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated)) { clock in
                         let t = animated ? clock.date.timeIntervalSinceReferenceDate : 0
-                        Canvas { ctx, size in
-                            drawLight(&ctx, size, CGPoint(x: x, y: y - 299 * s), s, t)
+                        ZStack(alignment: .topLeading) {
+                            Canvas { ctx, size in
+                                drawLight(&ctx, size, CGPoint(x: x, y: y - 299 * s), s, t)
+                            }
+                            Layers.sail.resizable().frame(width: 96 * s, height: 96 * s)
+                                .rotationEffect(.degrees(2.4 * sin(t * 1.64)), anchor: .bottom)
+                                .position(x: boatX, y: y - 38 * s + 2 * s * sin(t * 1.21))
                         }
-                        Layers.sail.resizable().frame(width: 96 * s, height: 96 * s)
-                            .rotationEffect(.degrees(2.4 * sin(t * 1.64)), anchor: .bottom)
-                            .position(x: boatX, y: y - 38 * s + 2 * s * sin(t * 1.21))
                     }
                     .frame(width: w, height: h)
                     LinearGradient(stops: [

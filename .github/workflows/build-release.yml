@@ -11,7 +11,6 @@ permissions:
 jobs:
   build-macos:
     name: Build Native macOS Universal .dmg
-    if: github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -107,9 +106,24 @@ jobs:
           name: macos-dmg
           path: dist/LanMediaController-v4.0.0-macOS.dmg
 
+      - name: Render native macOS preview
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          app=build/macos/LanMediaController.app
+          swiftc -D ISLE_PREVIEW -parse-as-library -swift-version 5 macos/Sources/*.swift shared/*.swift \
+            -o "$app/Contents/MacOS/LanMediaController"
+          codesign --force --deep --sign - "$app"
+          "$app/Contents/MacOS/LanMediaController" "$PWD/mac.png"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/codex/')
+        with:
+          name: preview-mac
+          path: mac.png
+
   build-ios:
     name: Build iOS device app and package unsigned IPA
-    if: github.ref_name == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -141,18 +155,20 @@ jobs:
 
       - name: Check iPhone layout on simulator
         if: startsWith(github.ref, 'refs/heads/codex/')
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           id=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for r,devs in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in devs if "iPhone" in d["name"]))')
-          xcrun simctl boot "$id"
+          xcrun simctl boot "$id" &
           xcodebuild -quiet -project ios/LanMediaController.xcodeproj -scheme LanMediaController \
             -configuration Debug -sdk iphonesimulator -destination "id=$id" -derivedDataPath build/sim build
           app=build/sim/Build/Products/Debug-iphonesimulator/LanMediaController.app
           bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+          wait
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" "$app"
           xcrun simctl launch "$id" "$bundle" --preview-coast
-          sleep 5
+          sleep 8
           xcrun simctl io "$id" screenshot --type=png phone.png
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/heads/codex/')
@@ -161,6 +177,7 @@ jobs:
           path: phone.png
 
   build-windows:
+    if: github.ref_name == 'main'
     name: Build Native Windows .NET 8 WPF Portable .exe
     runs-on: windows-latest
     steps:
@@ -196,6 +213,7 @@ jobs:
           path: dist/LanMediaController-v4.0.0-Windows-Portable.exe
 
   build-android:
+    if: github.ref_name == 'main'
     name: Build Native Android Kotlin .apk
     runs-on: ubuntu-latest
     steps:

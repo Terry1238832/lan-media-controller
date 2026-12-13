@@ -98,7 +98,19 @@ struct LanMediaControllerApp: App {
                             engine.setForegroundUIActive(false)
                         }
                     }
+                    #if ISLE_PREVIEW
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        guard let view = NSApp.windows.first(where: { $0.canBecomeMain })?.contentView,
+                              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        guard let data = rep.representation(using: .png, properties: [:]) else { exit(1) }
+                        do { try data.write(to: URL(fileURLWithPath: CommandLine.arguments[1])) }
+                        catch { exit(1) }
+                        exit(0)
+                    }
+                    #else
                     engine.start()
+                    #endif
                     if appDelegate.startMinimized {
                         lifecycle.markSuspended()
                         engine.setForegroundUIActive(false)
