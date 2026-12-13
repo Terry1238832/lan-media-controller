@@ -9,17 +9,23 @@
 /* Begin PBXBuildFile section */
 		A1000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000001 /* ContentView.swift */; };
 		A1000002 /* MediaRemoteBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000002 /* MediaRemoteBridge.swift */; };
-		A1000004 /* OpticalComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000005 /* OpticalComponents.swift */; };
+		A1000004 /* SoundIsle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000005 /* SoundIsle.swift */; };
 		A1000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000003 /* Assets.xcassets */; };
+		A1000005 /* Coast.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000006; };
+		A1000006 /* Isle in Resources */ = {isa = PBXBuildFile; fileRef = A2000007; };
+		A1000007 /* Scenes in Resources */ = {isa = PBXBuildFile; fileRef = A2000008; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A2000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A2000002 /* MediaRemoteBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaRemoteBridge.swift; sourceTree = "<group>"; };
-		A2000005 /* OpticalComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpticalComponents.swift; sourceTree = "<group>"; };
+		A2000005 /* SoundIsle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/SoundIsle.swift"; sourceTree = SOURCE_ROOT; };
 		A2000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A2000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A2000010 /* LanMediaController.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LanMediaController.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A2000006 /* Coast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/Coast.swift"; sourceTree = SOURCE_ROOT; };
+		A2000007 /* Isle */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../shared/Isle"; sourceTree = SOURCE_ROOT; };
+		A2000008 /* Scenes */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../windows/Scenes"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -46,7 +52,10 @@
 			children = (
 				A2000001 /* ContentView.swift */,
 				A2000002 /* MediaRemoteBridge.swift */,
-				A2000005 /* OpticalComponents.swift */,
+				A2000005 /* SoundIsle.swift */,
+				A2000006 /* Coast.swift */,
+				A2000007 /* Isle */,
+				A2000008 /* Scenes */,
 				A2000003 /* Assets.xcassets */,
 				A2000004 /* Info.plist */,
 			);
@@ -121,6 +130,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000003 /* Assets.xcassets in Resources */,
+				A1000006 /* Isle in Resources */,
+				A1000007 /* Scenes in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -133,7 +144,8 @@
 			files = (
 				A1000001 /* ContentView.swift in Sources */,
 				A1000002 /* MediaRemoteBridge.swift in Sources */,
-				A1000004 /* OpticalComponents.swift in Sources */,
+				A1000004 /* SoundIsle.swift in Sources */,
+				A1000005 /* Coast.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,11 +220,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 343;
+				CURRENT_PROJECT_VERSION = 400;
 				DEVELOPMENT_TEAM = 5RK97CY47Y;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LanMediaController/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "四端媒体控制器";
+				INFOPLIST_KEY_CFBundleDisplayName = "声屿";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -222,7 +234,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.4.3;
+				MARKETING_VERSION = 4.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.liangyu.lanmediacontroller;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -238,11 +250,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 343;
+				CURRENT_PROJECT_VERSION = 400;
 				DEVELOPMENT_TEAM = 5RK97CY47Y;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LanMediaController/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "四端媒体控制器";
+				INFOPLIST_KEY_CFBundleDisplayName = "声屿";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -252,7 +264,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.4.3;
+				MARKETING_VERSION = 4.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.liangyu.lanmediacontroller;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

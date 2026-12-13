@@ -8,8 +8,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onHideWindow: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if ISLE_PREVIEW
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard let view = NSApp.windows.first(where: { $0.canBecomeMain })?.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let data = rep.representation(using: .png, properties: [:]) else { exit(1) }
+            do { try data.write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["ISLE_RESULT"]!)) }
+            catch { exit(1) }
+            exit(0)
+        }
+        #endif
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .aqua)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
 
         if let icnsPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
            let icon = NSImage(contentsOfFile: icnsPath) {
@@ -18,14 +29,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            btn.image = NSImage(systemSymbolName: "opticaldisc", accessibilityDescription: "黑胶聆听室")
+            btn.image = NSImage(systemSymbolName: "sun.horizon.fill", accessibilityDescription: "声屿")
             btn.action = #selector(showMainWindow)
             btn.target = self
         }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开聆听室", action: #selector(showMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "打开声屿", action: #selector(showMainWindow), keyEquivalent: "o"))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 黑胶聆听室", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 声屿", action: #selector(quitApp), keyEquivalent: "q"))
         item.menu = menu
         self.statusItem = item
 
@@ -80,7 +91,7 @@ struct LanMediaControllerApp: App {
     @StateObject private var lifecycle = RenderLifecycle()
 
     var body: some Scene {
-        WindowGroup("黑胶聆听室 · 局域网媒体控制") {
+        WindowGroup("声屿") {
             ContentView(engine: engine, lifecycle: lifecycle)
                 .onAppear {
                     lifecycle.onTierChanged = { tier in
@@ -98,13 +109,18 @@ struct LanMediaControllerApp: App {
                             engine.setForegroundUIActive(false)
                         }
                     }
+                    #if !ISLE_PREVIEW
                     engine.start()
+                    #endif
                     if appDelegate.startMinimized {
                         lifecycle.markSuspended()
                         engine.setForegroundUIActive(false)
                     }
                 }
         }
+        .defaultSize(width: 1060, height: 686)
         .windowResizability(.contentMinSize)
+        .windowStyle(.hiddenTitleBar)
+        .commands { CommandGroup(replacing: .newItem) {} }
     }
 }

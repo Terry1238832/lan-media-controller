@@ -1,29 +1,21 @@
-# DESIGN.md — Warm Listening Room (LAN Media Controller v3.3)
+# Sound Isle
 
-Inspired by curated editorial and tactile craft systems in `VoltAgent/awesome-design-md` (Anthropic/Claude warm ivory paper, Oura editorial serif pairing, PostHog physical keycap tactility) and Braun/Dieter Rams acoustic hardware.
+## Sound Isle · Windows 4.0
 
-## Visual Thesis
-A warm, tactile, analog-inspired listening console on ivory rag paper (`#F4EFE6`). Rejects generic cold blue-and-white SaaS templates in favor of physical craft: a live spinning vinyl turntable platter with an articulated tonearm per device, editorial serif track typography, precision brass-and-terracotta vernier tape scrubbing, and sculpted physical keycap transport controls.
+The window is a panoramic scene. Keep the top row for landscape and window controls. The lower left holds the selected device, the center holds transport controls, and the lower right holds the sleep timer and immersion switch. Keep track metadata against the shaded part of the water. The miniature player keeps track, time, and transport controls visible.
 
-## Color Tokens
-- **Canvas (Warm Rag Paper)**: `#F4EFE6`
-- **Deck Surface (Warm Ivory Card)**: `#FFFDF8` -> `#FBF8F1` subtle vertical paper sheen
-- **Recessed Well (Oat Linen)**: `#ECE5D8`
-- **Hairline Border (Warm Sand)**: `#E2DACB` (active playing border: `#D99375`)
-- **Primary Ink (Deep Espresso)**: `#1C1917`
-- **Secondary Ink (Warm Stone)**: `#635C52`
-- **Muted Ink (Ash Linen)**: `#968E82`
-- **Primary Accent (Terracotta Coral)**: `#D9653B` (light `#E7815A`, deep `#BC4D26`)
-- **Online Status Accent (Botanical Sage)**: `#4B8361`
-- **Vinyl Platter**: `#221F1D` matte espresso charcoal with `#2F2B28` engraved grooves & warm specular highlight
+`tools/Horizon` generates three skies, distant terrain and water from deterministic noise, reflection and color functions. The native WPF scene builds the lighthouse, cottages, trees, rocks, jetty and sailing boat as triangle meshes. The bird and light layer uses the projected lantern position. Map playback time to the boat's path between 11.5% and 57% of the view width. Keep preview gestures local until release and cancel pending input on source changes.
 
-## Typography
-- **Track Hero Title**: Editorial Serif (`Georgia` / SF `New York` / Android `Typeface.SERIF`) — `18.5–19pt`, crisp contrast in `#1C1917`
-- **UI & Hardware Meta**: Clean Sans (`Segoe UI Variable` / `SF Pro` / `Roboto`), quiet uppercase tracked metadata (`11pt`)
-- **Timecodes & LAN IP**: Tabular Monospace (`Consolas` / `.monospacedDigit()` / `tnum`) — zero horizontal jitter
+Stop foreground rendering while minimized, out of focus, in static or miniature mode, or with a panel open. The timer and transport remain independent from rendering. The local soundscapes opt into playback and never use the LAN command path.
 
-## Motion & Strict Foreground-Only Lifecycle
-- **Vinyl Platter**: Smooth 33⅓ RPM rotation (`~110°/sec` calm visual cadence) ONLY when playing and window/app is in active foreground.
-- **Articulated Tonearm**: Spring-damped pivot from parked resting angle (`-26°`) onto the vinyl groove (`+3°`) when playback starts; pivots cleanly back to rest when paused.
-- **Vernier Tape Scrubber**: 45 rhythmic precision ticks (every 5th tall, cosine fade-out on outer 18%), exponentially damped ivory-and-terracotta playhead puck.
-- **Background Zero-Load Guarantee**: Moving to background / tray / menu bar / minimized immediately cancels all 60fps frame callbacks, stops UI timers, and unmounts animated deck views while keeping low-power LAN sync sockets alive.
+## Mobile and macOS
+
+Android draws the coast in a native Canvas. Apple platforms share SwiftUI views in `shared/Coast.swift` and `shared/SoundIsle.swift`. In portrait, reserve space for the title, transport and device controls. Crop the sky around the sun, put the lighthouse at 85% of the width and keep the sail clear of the jetty. Short landscape layouts place device controls at the top. Wide windows center transport between the device picker and timer.
+
+The three scenes share the JPEG skies from `windows/Scenes`. The exporter projects the same island mesh and sail used by WPF onto transparent layers, with a waterline at 400 of 480 design units and the lantern 299 units above it. Each platform animates the beam, birds and sail independently. Honor reduced motion, background state and the static-scene preference.
+
+The original loops are 96 seconds long. Windows synthesizes and caches them at first use. Other platforms bundle AAC encodings from the same deterministic composer. The loops stay on the local device and never autoplay at launch.
+
+## Regeneration
+
+From the repository root on Windows with .NET 8, run `dotnet run --project tools/Horizon -c Release` to regenerate the sky plates and Windows icon. Run `dotnet run --project tools/ExportIsle -c Release` for the native layers and launcher icons. Append `-- C:\path\to\ffmpeg.exe` to regenerate the audio tracks too.

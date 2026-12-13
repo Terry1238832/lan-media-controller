@@ -28,7 +28,6 @@ public sealed class SyncEngine : IDisposable
     private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
     private readonly Dictionary<string, List<CommandPacket>> _pendingOutgoingCmds = new();
     private readonly ConcurrentDictionary<string, byte> _executedCmdIds = new();
-    private readonly long _startupMs = ProtocolJson.NowMillis();
 
     private UdpClient? _udpClient;
     private TcpListener? _tcpListener;
@@ -39,14 +38,13 @@ public sealed class SyncEngine : IDisposable
 
     private string _localIp = "";
     private string _localSubnet = "";
-    private string _interfaceLabel = "";
-    private string _resolvedRealSsid = "";
     private List<string> _broadcastAddresses = new() { "255.255.255.255" };
     private int _httpPort = DefaultPort;
 
     public string DeviceId { get; private set; } = "";
     public string DeviceName { get; private set; } = "";
-    public string DisplayedLanName { get; private set; } = "正在检测局域网...";
+    public string NetworkLabel { get; private set; } = "正在连接";
+    public string LocalIp => _localIp;
     public bool IsScanning => Volatile.Read(ref _scanningFlag) == 1;
     public PlayerState LocalPlayer { get; private set; } = new();
     public List<PlayerState> LocalSources { get; private set; } = new();
@@ -72,8 +70,6 @@ public sealed class SyncEngine : IDisposable
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         };
         _syncClient = new HttpClient(syncHandler) { Timeout = TimeSpan.FromSeconds(2.5) };
-
-        LoadOrCreateConfig();
     }
 
     private void LoadOrCreateConfig()
@@ -100,7 +96,7 @@ public sealed class SyncEngine : IDisposable
         SaveConfig();
     }
 
-    private void SaveConfig()
+    private bool SaveConfig()
     {
         try
         {
@@ -108,12 +104,14 @@ public sealed class SyncEngine : IDisposable
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(new AppConfig { DeviceId = DeviceId, DeviceName = DeviceName }, ProtocolJson.Options);
             File.WriteAllText(ConfigPath, json, Encoding.UTF8);
+            return true;
         }
-        catch { }
+        catch { return false; }
     }
 
     public async Task StartAsync()
     {
+        LoadOrCreateConfig();
         RefreshNetworkInfo();
         StartUdp();
         StartTcpHttpServer();
@@ -129,6 +127,7 @@ public sealed class SyncEngine : IDisposable
             _ = SyncAllKnownPeersAsync();
         };
         await _media.StartAsync();
+        if (_cts.IsCancellationRequested) return;
 
         // Immediate LocalSend-style discovery on startup
         SendUdpAnnouncement(announce: true);
@@ -137,15 +136,20 @@ public sealed class SyncEngine : IDisposable
         _heartbeatTimer = new System.Threading.Timer(_ => OnHeartbeat(), null, TimeSpan.FromMilliseconds(1500), TimeSpan.FromMilliseconds(1500));
     }
 
-    public void SaveDeviceName(string name)
+    public bool SaveDeviceName(string name)
     {
         var trimmed = (name ?? "").Trim();
-        if (string.IsNullOrEmpty(trimmed)) return;
-        lock (_stateLock) { DeviceName = trimmed; }
-        SaveConfig();
+        if (string.IsNullOrEmpty(trimmed)) return false;
+        lock (_stateLock)
+        {
+            var previous = DeviceName;
+            DeviceName = trimmed;
+            if (!SaveConfig()) { DeviceName = previous; return false; }
+        }
         NotifyUpdated();
         SendUdpAnnouncement(announce: false);
         _ = SyncAllKnownPeersAsync();
+        return true;
     }
 
     public List<DeviceRecord> GetNearbyPeersSnapshot()
@@ -154,18 +158,21 @@ public sealed class SyncEngine : IDisposable
         {
             return _nearbyPeers.Values
                 .OrderBy(p => p.Alias, StringComparer.CurrentCultureIgnoreCase)
+                .Select(p => p.Snapshot())
                 .ToList();
         }
     }
 
-    public PlayerState GetLocalPlayerSnapshot()
+    public DeviceRecord GetLocalDeviceSnapshot()
     {
-        lock (_stateLock) { return LocalPlayer.Clone(); }
-    }
-
-    public List<PlayerState> GetLocalSourcesSnapshot()
-    {
-        lock (_stateLock) { return LocalSources.Select(s => s.Clone()).ToList(); }
+        lock (_stateLock)
+        {
+            return new DeviceRecord
+            {
+                DeviceId = DeviceId, Alias = DeviceName, Platform = "windows",
+                Player = LocalPlayer.Clone(), Sources = LocalSources.Select(s => s.Clone()).ToList()
+            };
+        }
     }
 
     /// <summary>
@@ -205,10 +212,20 @@ public sealed class SyncEngine : IDisposable
         }
     }
 
+    public static bool IsPeerAddress(string input)
+    {
+        // IPAddress.TryParse alone also accepts integers and abbreviated IPv4.
+        return IPAddress.TryParse(input, out var address)
+            && address.AddressFamily == AddressFamily.InterNetwork
+            && address.ToString() == input
+            && address.GetAddressBytes()[0] is > 0 and < 224
+            && !IPAddress.IsLoopback(address);
+    }
+
     public async Task<bool> ConnectManualIpAsync(string rawIp)
     {
-        var ip = (rawIp ?? "").Trim();
-        if (!IPAddress.TryParse(ip, out _)) return false;
+        var ip = rawIp.Trim();
+        if (!IsPeerAddress(ip) || ip == _localIp) return false;
         var payloadJson = JsonSerializer.Serialize(BuildSelfAnnouncement(announce: false, forPeerId: null), ProtocolJson.Options);
         for (int port = DefaultPort; port <= DefaultPort + 4; port++)
         {
@@ -358,9 +375,8 @@ public sealed class SyncEngine : IDisposable
             using var resp = await client.PostAsync($"http://{ip}:{port}/api/lmc/v1/register", content, ct);
             if (!resp.IsSuccessStatusCode) return false;
             var respBody = await resp.Content.ReadAsStringAsync(ct);
-            if (!string.IsNullOrWhiteSpace(respBody))
-                IngestAnnouncementJson(respBody, ip, replyIfAnnounce: false);
-            return true;
+            return !string.IsNullOrWhiteSpace(respBody)
+                && IngestAnnouncementJson(respBody, ip, replyIfAnnounce: false) != null;
         }
         catch
         {
@@ -393,7 +409,7 @@ public sealed class SyncEngine : IDisposable
             DeviceId = DeviceId,
             Alias = alias,
             Platform = "windows",
-            LanName = _resolvedRealSsid,
+            LanName = "",
             Ip = _localIp,
             Subnet = _localSubnet,
             Port = _httpPort,
@@ -407,31 +423,13 @@ public sealed class SyncEngine : IDisposable
     private void RefreshNetworkInfo()
     {
         var snap = WindowsNetworkInfo.ReadSnapshot();
+        var label = string.IsNullOrEmpty(snap.Ip) ? "未连接局域网" : snap.InterfaceLabel;
+        var changed = _localIp != snap.Ip || NetworkLabel != label;
         _localIp = snap.Ip;
         _localSubnet = snap.Subnet;
-        _interfaceLabel = snap.InterfaceLabel;
+        NetworkLabel = label;
         _broadcastAddresses = snap.BroadcastAddresses;
-        if (WindowsNetworkInfo.IsValidSsid(snap.Ssid))
-            _resolvedRealSsid = snap.Ssid;
-
-        UpdateDisplayedLanName();
-    }
-
-    private void UpdateDisplayedLanName()
-    {
-        string next;
-        if (WindowsNetworkInfo.IsValidSsid(_resolvedRealSsid))
-            next = _resolvedRealSsid;
-        else if (!string.IsNullOrEmpty(_localIp))
-            next = $"{(string.IsNullOrEmpty(_interfaceLabel) ? "局域网" : _interfaceLabel)} · {_localIp}";
-        else
-            next = "本地局域网";
-
-        if (DisplayedLanName != next)
-        {
-            DisplayedLanName = next;
-            NotifyUpdated();
-        }
+        if (changed) NotifyUpdated();
     }
 
     private static void ApplyOptimisticToDevice(PlayerState primary, List<PlayerState> sources, string sourceId, string action, double position)
@@ -641,7 +639,7 @@ public sealed class SyncEngine : IDisposable
 
     private static string SourceKey(PlayerState p) =>
         string.IsNullOrWhiteSpace(p.SourceId)
-            ? p.AppName.Trim().ToLowerInvariant()
+            ? (p.AppName ?? "").Trim().ToLowerInvariant()
             : p.SourceId.Trim().ToLowerInvariant();
 
     private static PlayerState? FindPreviousSource(PlayerState incoming, DeviceRecord? existing)
@@ -656,6 +654,10 @@ public sealed class SyncEngine : IDisposable
     private static PlayerState ReanchorPlayer(PlayerState incoming, PlayerState? previous, long senderTs, long receivedAt)
     {
         var copy = incoming.Clone();
+        copy.SourceId ??= "";
+        copy.AppName ??= "";
+        copy.Title ??= "";
+        copy.Artist ??= "";
         var senderRef = senderTs > 0 ? senderTs : incoming.UpdatedAt;
         var posAtSend = incoming.LivePosition(senderRef);
         copy.Position = posAtSend;
@@ -683,16 +685,14 @@ public sealed class SyncEngine : IDisposable
         try
         {
             var pkt = JsonSerializer.Deserialize<DeviceAnnouncement>(json, ProtocolJson.Options);
-            if (pkt == null || string.IsNullOrEmpty(pkt.DeviceId) || pkt.DeviceId == DeviceId) return null;
+            if (pkt == null || string.IsNullOrWhiteSpace(pkt.DeviceId) || pkt.DeviceId == DeviceId) return null;
 
-            if (!WindowsNetworkInfo.IsValidSsid(_resolvedRealSsid)
-                && !string.IsNullOrEmpty(_localSubnet)
-                && pkt.Subnet == _localSubnet
-                && WindowsNetworkInfo.IsValidSsid(pkt.LanName))
-            {
-                _resolvedRealSsid = pkt.LanName.Trim();
-                UpdateDisplayedLanName();
-            }
+            pkt.Platform ??= "windows";
+            pkt.Alias ??= "";
+            pkt.Ip ??= "";
+            pkt.Subnet ??= "";
+            pkt.LanName ??= "";
+            pkt.Sources?.RemoveAll(source => source == null);
 
             if (pkt.PendingCommands != null)
             {
@@ -796,7 +796,12 @@ public sealed class SyncEngine : IDisposable
         lock (_stateLock)
         {
             var stale = _nearbyPeers.Where(kv => now - kv.Value.LastSeen > 20000).Select(kv => kv.Key).ToList();
-            foreach (var id in stale) { _nearbyPeers.Remove(id); changed = true; }
+            foreach (var id in stale)
+            {
+                _nearbyPeers.Remove(id);
+                _pendingOutgoingCmds.Remove(id);
+                changed = true;
+            }
         }
         if (changed) NotifyUpdated();
     }

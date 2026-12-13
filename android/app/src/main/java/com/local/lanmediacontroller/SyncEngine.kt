@@ -106,7 +106,11 @@ object SyncEngine {
             id
         }
         deviceName = prefs.getString("device_name", null)?.takeIf { it.isNotBlank() } ?: run {
-            val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android 设备" }
+            val model = listOf(Build.MANUFACTURER, Build.MODEL)
+                .map { it.trim() }
+                .filterNot { it.isBlank() || it.equals(Build.UNKNOWN, ignoreCase = true) }
+                .distinct()
+                .joinToString(" ").ifEmpty { "Android 设备" }
             prefs.edit().putString("device_name", model).apply()
             model
         }

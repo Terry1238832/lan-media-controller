@@ -9,11 +9,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LanMediaController</AssemblyName>
     <RootNamespace>LanMediaController</RootNamespace>
-    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
-    <Version>3.4.3</Version>
+    <ApplicationIcon>Scenes\SoundIsle.ico</ApplicationIcon>
+    <Version>4.0.0</Version>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Scenes/*.jpg" />
+    <InternalsVisibleTo Include="WindowsChecks" />
+    <InternalsVisibleTo Include="ExportIsle" />
+  </ItemGroup>
 </Project>
