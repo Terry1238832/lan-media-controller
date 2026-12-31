@@ -2,12 +2,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
 using LanMediaController.Models;
 using LanMediaController.Services;
 using Brush = System.Windows.Media.Brush;
 using Button = System.Windows.Controls.Button;
+using ButtonBase = System.Windows.Controls.Primitives.ButtonBase;
 using Color = System.Windows.Media.Color;
 using Control = System.Windows.Controls.Control;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
@@ -180,12 +182,67 @@ internal static class HubUiKit
             tooltip: tooltip ?? $"{title}：{subtitle}");
     }
 
+    [ThreadStatic]
+    private static ControlTemplate? _tactileSliderTemplate;
+
+    private static ControlTemplate GetTactileSliderTemplate()
+    {
+        return _tactileSliderTemplate ??= (ControlTemplate)XamlReader.Parse("""
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                             TargetType="Slider">
+                <Grid VerticalAlignment="Center" Background="Transparent" Height="36">
+                    <Border Height="6" CornerRadius="3" Background="#34FFFFFF" VerticalAlignment="Center"/>
+                    <Track x:Name="PART_Track">
+                        <Track.DecreaseRepeatButton>
+                            <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                <RepeatButton.Template>
+                                    <ControlTemplate TargetType="RepeatButton">
+                                        <Grid Background="Transparent" Height="34">
+                                            <Border Height="6" CornerRadius="3,0,0,3" Background="#E99853" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.DecreaseRepeatButton>
+                        <Track.IncreaseRepeatButton>
+                            <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                <RepeatButton.Template>
+                                    <ControlTemplate TargetType="RepeatButton">
+                                        <Border Background="Transparent" Height="34"/>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.IncreaseRepeatButton>
+                        <Track.Thumb>
+                            <Thumb Width="20" Height="20" Cursor="Hand">
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border x:Name="Dot" Width="18" Height="18" CornerRadius="9"
+                                                Background="#F8FAFF" BorderBrush="#E99853" BorderThickness="2.5"/>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Dot" Property="Width" Value="20"/>
+                                                <Setter TargetName="Dot" Property="Height" Value="20"/>
+                                                <Setter TargetName="Dot" Property="CornerRadius" Value="10"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track.Thumb>
+                    </Track>
+                </Grid>
+            </ControlTemplate>
+            """);
+    }
+
     /// <summary>
     /// Creates a tactile, non-sticky slider with click-anywhere jump (`IsMoveToPointEnabled`) and generous 36px hit height.
     /// </summary>
     public static Slider CreateTactileSlider(double value = 0.5, string? tooltip = null)
     {
-        var slider = new Slider
+        return new Slider
         {
             Minimum = 0,
             Maximum = 1,
@@ -197,91 +254,9 @@ internal static class HubUiKit
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = System.Windows.Input.Cursors.Hand,
             FocusVisualStyle = null,
-            ToolTip = tooltip
+            ToolTip = tooltip,
+            Template = GetTactileSliderTemplate()
         };
-
-        var template = new ControlTemplate(typeof(Slider));
-        var grid = new FrameworkElementFactory(typeof(Grid));
-        grid.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        grid.SetValue(Panel.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
-
-        var trackBg = new FrameworkElementFactory(typeof(Border));
-        trackBg.SetValue(FrameworkElement.HeightProperty, 6.0);
-        trackBg.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
-        trackBg.SetValue(Border.BackgroundProperty, Solid(Color.FromArgb(52, 255, 255, 255)));
-        trackBg.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        grid.AppendChild(trackBg);
-
-        var track = new FrameworkElementFactory(typeof(Track));
-        track.Name = "PART_Track";
-
-        var decBtn = new FrameworkElementFactory(typeof(RepeatButton));
-        decBtn.SetValue(Control.TemplateProperty, BuildFilledBarTemplate(AccentAmber));
-        decBtn.SetValue(Control.FocusableProperty, false);
-
-        var incBtn = new FrameworkElementFactory(typeof(RepeatButton));
-        incBtn.SetValue(Control.TemplateProperty, BuildTransparentTrackTemplate());
-        incBtn.SetValue(Control.FocusableProperty, false);
-
-        var thumb = new FrameworkElementFactory(typeof(Thumb));
-        thumb.SetValue(FrameworkElement.WidthProperty, 20.0);
-        thumb.SetValue(FrameworkElement.HeightProperty, 20.0);
-        thumb.SetValue(Control.TemplateProperty, BuildThumbTemplate());
-
-        track.SetValue(Track.DecreaseRepeatButtonProperty, decBtn);
-        track.SetValue(Track.IncreaseRepeatButtonProperty, incBtn);
-        track.SetValue(Track.ThumbProperty, thumb);
-        grid.AppendChild(track);
-
-        template.VisualTree = grid;
-        slider.Template = template;
-        return slider;
-    }
-
-    private static ControlTemplate BuildFilledBarTemplate(Color fill)
-    {
-        var t = new ControlTemplate(typeof(RepeatButton));
-        var wrap = new FrameworkElementFactory(typeof(Grid));
-        wrap.SetValue(Panel.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
-        wrap.SetValue(FrameworkElement.HeightProperty, 34.0);
-        var bar = new FrameworkElementFactory(typeof(Border));
-        bar.SetValue(FrameworkElement.HeightProperty, 6.0);
-        bar.SetValue(Border.CornerRadiusProperty, new CornerRadius(3, 0, 0, 3));
-        bar.SetValue(Border.BackgroundProperty, Solid(fill));
-        bar.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        wrap.AppendChild(bar);
-        t.VisualTree = wrap;
-        return t;
-    }
-
-    private static ControlTemplate BuildTransparentTrackTemplate()
-    {
-        var t = new ControlTemplate(typeof(RepeatButton));
-        var b = new FrameworkElementFactory(typeof(Border));
-        b.SetValue(Border.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
-        b.SetValue(FrameworkElement.HeightProperty, 34.0);
-        t.VisualTree = b;
-        return t;
-    }
-
-    private static ControlTemplate BuildThumbTemplate()
-    {
-        var t = new ControlTemplate(typeof(Thumb));
-        var outer = new FrameworkElementFactory(typeof(Border));
-        outer.Name = "Dot";
-        outer.SetValue(FrameworkElement.WidthProperty, 18.0);
-        outer.SetValue(FrameworkElement.HeightProperty, 18.0);
-        outer.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-        outer.SetValue(Border.BackgroundProperty, Solid(InkPrimary));
-        outer.SetValue(Border.BorderBrushProperty, Solid(AccentAmber));
-        outer.SetValue(Border.BorderThicknessProperty, new Thickness(2.5));
-        t.VisualTree = outer;
-
-        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(FrameworkElement.WidthProperty, 20.0, "Dot"));
-        hover.Setters.Add(new Setter(FrameworkElement.HeightProperty, 20.0, "Dot"));
-        t.Triggers.Add(hover);
-        return t;
     }
 }
 

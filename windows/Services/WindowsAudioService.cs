@@ -247,8 +247,8 @@ public sealed class WindowsAudioService
                     string displayName = "";
                     try { ctrl2.GetDisplayName(out displayName); } catch { }
 
-                    string key = isSystem ? "sys" : BuildAppGroupKey(pid, displayName, out var friendlyName);
-                    if (isSystem) friendlyName = "系统提示音";
+                    string friendlyName = "系统提示音";
+                    string key = isSystem ? "sys" : BuildAppGroupKey(pid, displayName, out friendlyName);
 
                     double volume = 1.0;
                     bool muted = false;
