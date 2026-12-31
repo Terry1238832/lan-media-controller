@@ -258,6 +258,7 @@ enum ScreenStreamConst {
     static let keyEnd: UInt16 = 15
     static let keyPageUp: UInt16 = 16
     static let keyPageDown: UInt16 = 17
+    static let keyInsert: UInt16 = 18
     static let keyCopy: UInt16 = 100
     static let keyPaste: UInt16 = 101
     static let keyUndo: UInt16 = 102
@@ -266,6 +267,17 @@ enum ScreenStreamConst {
     static let keyShowDesktop: UInt16 = 105
     static let keySearch: UInt16 = 106
     static let keyCloseWindow: UInt16 = 107
+    static let keyMinus: UInt16 = 120
+    static let keyEqual: UInt16 = 121
+    static let keyLeftBracket: UInt16 = 122
+    static let keyRightBracket: UInt16 = 123
+    static let keyBackslash: UInt16 = 124
+    static let keySemicolon: UInt16 = 125
+    static let keyQuote: UInt16 = 126
+    static let keyGrave: UInt16 = 127
+    static let keyComma: UInt16 = 128
+    static let keyPeriod: UInt16 = 129
+    static let keySlash: UInt16 = 130
 
     static func encodeFrame(type: UInt8, flags: UInt8 = 0, seq: UInt32 = 0, payload: Data = Data()) -> Data {
         var out = Data(capacity: headerSize + payload.count)

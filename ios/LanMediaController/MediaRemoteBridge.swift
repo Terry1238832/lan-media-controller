@@ -865,9 +865,18 @@ final class MediaRemoteBridge: ObservableObject {
         if !foregroundUIActive { mediaController.pollAndEmit() }
         if tickCounter % 12 == 0 { refreshNetworkInfo() }
         pruneStalePeers()
-        syncAllKnownPeers()
-        if tickCounter % 3 == 0 { sendUdpAnnouncement(announce: false) }
-        if tickCounter % 16 == 0 { scanNearbyDevices() }
+
+        let hasPeers = !peersById.isEmpty
+        let activeMedia = localPlayer.isPlaying || peersById.values.contains { $0.player.isPlaying || $0.sources.contains(where: \.isPlaying) }
+
+        // Adaptive backoff for iOS battery: 1.5s when playing, 4.5s when idle with peers.
+        if hasPeers && (activeMedia || tickCounter % 3 == 0) {
+            syncAllKnownPeers()
+        }
+        let announceStride = (foregroundUIActive || activeMedia) ? 4 : 10 // 6s active, 15s background/idle
+        if tickCounter % announceStride == 0 { sendUdpAnnouncement(announce: false) }
+        // Never run 254-IP HTTP sweeps while backgrounded or when peers are already connected.
+        if foregroundUIActive && !hasPeers && tickCounter % 120 == 0 { scanNearbyDevices() }
     }
 
     private func syncAllKnownPeers() {
@@ -1138,20 +1147,24 @@ final class MediaRemoteBridge: ObservableObject {
             var buffer = accumulated
             if let data { buffer.append(data) }
 
-            let raw = String(data: buffer, encoding: .utf8) ?? ""
-            if let sep = raw.range(of: "\r\n\r\n") {
-                let headerPart = String(raw[..<sep.lowerBound])
-                let bodyStr = String(raw[sep.upperBound...])
+            let sepBytes = Data("\r\n\r\n".utf8)
+            if let sep = buffer.range(of: sepBytes) {
+                let headerData = buffer[..<sep.lowerBound]
+                let initialBody = Data(buffer[sep.upperBound...])
+                let headerPart = String(data: headerData, encoding: .utf8) ?? ""
                 let headerLines = headerPart.split(separator: "\r\n")
                 let requestLine = headerLines.first.map(String.init) ?? ""
                 var expectedLen = 0
-                for line in headerLines {
-                    let lower = line.lowercased()
-                    if lower.hasPrefix("content-length:") {
-                        expectedLen = Int(lower.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+                var headers: [String: String] = [:]
+                for line in headerLines.dropFirst() {
+                    if let colon = line.firstIndex(of: ":") {
+                        let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        headers[k] = v
+                        if k == "content-length" { expectedLen = Int(v) ?? 0 }
                     }
                 }
-                if expectedLen > 0 && bodyStr.utf8.count < expectedLen && !isComplete && error == nil {
+                if expectedLen > 0 && initialBody.count < expectedLen && !isComplete && error == nil && buffer.count < 262_144 {
                     self?.receiveHTTPData(conn: conn, accumulated: buffer)
                     return
                 }
@@ -1165,20 +1178,34 @@ final class MediaRemoteBridge: ObservableObject {
                     }
                 }
 
-                let bodyData = bodyStr.data(using: .utf8) ?? Data()
+                let parts = requestLine.split(separator: " ")
+                let method = parts.first.map { String($0).uppercased() } ?? "GET"
+                let path = parts.count > 1 ? String(parts[1]) : "/"
+                let bodyData = expectedLen > 0 && initialBody.count > expectedLen ? initialBody.prefix(expectedLen) : initialBody
+
                 Task { @MainActor [weak self] in
                     guard let self else { conn.cancel(); return }
-                    var callerId: String? = nil
-                    if requestLine.contains("/api/lmc/v1/command") {
-                        if let cmd = try? JSONDecoder().decode(IOSCommandPacket.self, from: bodyData) {
-                            self.executeIncomingCommand(cmd)
+                    let statusCode: Int
+                    let respBody: Data
+
+                    if path.lowercased().hasPrefix("/api/lmc/v2/") {
+                        (statusCode, respBody) = self.handleV2HTTP(method: method, path: path, headers: headers, remoteIP: remoteIP)
+                    } else {
+                        var callerId: String? = nil
+                        if requestLine.contains("/api/lmc/v1/command") {
+                            if let cmd = try? JSONDecoder().decode(IOSCommandPacket.self, from: bodyData) {
+                                self.executeIncomingCommand(cmd)
+                            }
+                        } else if requestLine.contains("/api/lmc/v1/register") {
+                            callerId = self.ingestAnnouncement(data: bodyData, senderIP: remoteIP, replyIfAnnounce: false)
                         }
-                    } else if requestLine.contains("/api/lmc/v1/register") {
-                        callerId = self.ingestAnnouncement(data: bodyData, senderIP: remoteIP, replyIfAnnounce: false)
+                        let respObj = self.buildSelfAnnouncement(announce: false, forPeerId: callerId)
+                        statusCode = 200
+                        respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
                     }
-                    let respObj = self.buildSelfAnnouncement(announce: false, forPeerId: callerId)
-                    let respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
-                    let respHeader = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
+
+                    let statusText = statusCode == 200 ? "OK" : (statusCode == 403 ? "Forbidden" : (statusCode == 404 ? "Not Found" : "Error"))
+                    let respHeader = "HTTP/1.1 \(statusCode) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
                     var full = Data(respHeader.utf8)
                     full.append(respBody)
                     conn.send(content: full, completion: .contentProcessed { _ in conn.cancel() })
@@ -1189,6 +1216,51 @@ final class MediaRemoteBridge: ObservableObject {
                 return
             }
             conn.cancel()
+        }
+    }
+
+    private func handleV2HTTP(method: String, path: String, headers: [String: String], remoteIP: String) -> (Int, Data) {
+        if !LanGuard.isPrivateLanAddress(remoteIP) {
+            return (403, Data("{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}".utf8))
+        }
+        if !LanGuard.hasValidClientHeader(headers) {
+            return (403, Data("{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}".utf8))
+        }
+        let route = path.split(separator: "?").first.map(String.init)?.lowercased() ?? ""
+        switch route {
+        case "/api/lmc/v2/lease":
+            let resp = LeaseResponse(ok: true, activeTopics: [], ttlMs: ControlProtocol.defaultLeaseTtlMs)
+            return (200, (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8))
+        case "/api/lmc/v2/audio", "/api/lmc/v2/audio/action":
+            let snap = AudioSnapshot(
+                ok: true, error: "", supported: false, supportsAppMixer: false,
+                note: "iPhone 受 iOS 系统沙盒限制不支持远程音频混音；可在主界面直接远程播放/暂停 iPhone 媒体，或切换到 Windows / Mac 电脑控制音量与混音。",
+                updatedAt: iosNowMillis()
+            )
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{\"ok\":true,\"supported\":false}".utf8))
+        case "/api/lmc/v2/display", "/api/lmc/v2/display/action":
+            let snap = DisplayPowerSnapshot(
+                ok: true, error: "", supported: false, allowRemotePower: false,
+                note: "iPhone 受 iOS 系统限制不支持远程息屏、锁屏或关机；请切换到局域网 Windows 或 Mac 电脑进行屏幕与电源控制。",
+                updatedAt: iosNowMillis()
+            )
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{\"ok\":true,\"supported\":false}".utf8))
+        case "/api/lmc/v2/processes", "/api/lmc/v2/processes/action":
+            let snap = ProcessSnapshot(
+                ok: true, error: "", supported: false, allowRemoteProcess: false,
+                note: "iPhone 受 iOS 沙盒限制无法列出或结束其他 App 进程；请切换到局域网 Windows 或 Mac 电脑使用任务管理器。",
+                updatedAt: iosNowMillis()
+            )
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{\"ok\":true,\"supported\":false}".utf8))
+        case "/api/lmc/v2/tools", "/api/lmc/v2/tools/clipboard":
+            let snap = ToolsSnapshot(
+                ok: true, error: "", supported: false,
+                note: "iPhone 作为中控端可向电脑推送剪贴板、文件与网址；受 iOS 后台剪贴板限制暂不作为被控端，请切换到 Windows / Mac 电脑使用。",
+                updatedAt: iosNowMillis()
+            )
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{\"ok\":true,\"supported\":false}".utf8))
+        default:
+            return (404, Data("{\"ok\":false,\"error\":\"iOS 设备不支持此控制接口\"}".utf8))
         }
     }
 
@@ -1220,7 +1292,8 @@ final class MediaRemoteBridge: ObservableObject {
     func releaseLease(targetDeviceId: String) async {
         guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
         let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
-        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId))
+        let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceId
+        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease?clientId=\(enc)", payload: Optional<LeaseRequest>.none)
     }
 
     func fetchAudioSnapshot(targetDeviceId: String) async -> AudioSnapshot {

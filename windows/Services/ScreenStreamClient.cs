@@ -18,9 +18,13 @@ public sealed class ScreenStreamClient : IDisposable
     private uint _lastReceivedSeq;
     private uint _outSeq = 1;
     private volatile bool _connected;
+    private volatile bool _connecting;
+    private long _hostKeepAlivesReceived;
     private bool _disposed;
 
     public bool IsConnected => _connected;
+    public bool IsConnecting => _connecting;
+    internal long HostKeepAlivesReceived => Interlocked.Read(ref _hostKeepAlivesReceived);
     public ScreenHostStatus? LastStatus { get; private set; }
 
     public event Action<byte[], int, int, double, double>? FrameReceived; // (jpeg, w, h, liveFps, kbps)
@@ -38,6 +42,8 @@ public sealed class ScreenStreamClient : IDisposable
 
         var cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         var tcp = new TcpClient { NoDelay = true, SendTimeout = 2500 };
+        _connecting = true;
+        Interlocked.Exchange(ref _hostKeepAlivesReceived, 0);
 
         try
         {
@@ -49,6 +55,7 @@ public sealed class ScreenStreamClient : IDisposable
             _client = tcp;
             _stream = stream;
             _cts = cts;
+            _connecting = false;
             _connected = true;
             _lastReceivedSeq = 0;
 
@@ -63,6 +70,7 @@ public sealed class ScreenStreamClient : IDisposable
         {
             tcp.Dispose();
             cts.Dispose();
+            _connecting = false;
             _connected = false;
             Disconnected?.Invoke($"无法连接远程桌面（{hostIp}:{streamPort}）：{ex.Message}");
             return false;
@@ -72,6 +80,7 @@ public sealed class ScreenStreamClient : IDisposable
     public void Disconnect(bool silent = false)
     {
         bool wasConnected = _connected;
+        _connecting = false;
         _connected = false;
         var cts = Interlocked.Exchange(ref _cts, null);
         var tcp = Interlocked.Exchange(ref _client, null);
@@ -154,6 +163,10 @@ public sealed class ScreenStreamClient : IDisposable
                             break;
                         }
                     }
+                }
+                else if (f.Type == ScreenStreamProtocol.TypeKeepAliveAck)
+                {
+                    Interlocked.Increment(ref _hostKeepAlivesReceived);
                 }
                 else if (f.Type == ScreenStreamProtocol.TypeVideoFrame)
                 {

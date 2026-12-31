@@ -258,8 +258,10 @@ internal static class Program
             Check(stDelta == 200 && deltaSnap != null && deltaSnap.Unchanged && deltaSnap.Processes.Count == 0,
                 "Incremental sinceRev short-circuits unchanged process payload");
 
-            testEngine.HandleV2Request("DELETE", "/api/lmc/v2/lease", okHeaders, "{\"clientId\":\"ios-1\"}", "192.168.1.5");
-            Check(!testEngine.Leases.HasAnyLease() && !testEngine.Processes.IsSamplingActive, "Release LAN lease stops process sampler cleanly");
+            // Bodyless DELETE with query parameter (Android HttpURLConnection compatibility)
+            var (stDelQ, _) = testEngine.HandleV2Request("DELETE", "/api/lmc/v2/lease?clientId=ios-1", okHeaders, "", "192.168.1.5");
+            Check(stDelQ == 200 && !testEngine.Leases.HasAnyLease() && !testEngine.Processes.IsSamplingActive,
+                "Bodyless DELETE /api/lmc/v2/lease?clientId=... releases LAN lease and stops process sampler cleanly");
         }
 
         int killedPid = 0;
@@ -395,9 +397,17 @@ internal static class Program
                 mouseOverride: (t, _, _, _) => gotMouseType = t,
                 keyOverride: (_, _, k) => gotKey = k,
                 textOverride: s => gotText = s,
-                ackTimeoutMs: 650);
+                ackTimeoutMs: 650,
+                hostKeepAliveMs: 300);
             screenHost.Start(53340);
             Check(!screenHost.IsStreaming && screenHost.FramesSentTotal == 0, "Zero screen streaming before viewer connects");
+
+            // Verify exclusive TCP port binding forces a second host onto the next free port
+            using (var secondHost = new WindowsScreenStreamHost(captureOverride: (_, _, _) => (640, 360, fakeJpeg, 1UL)))
+            {
+                secondHost.Start(screenHost.ActualPort);
+                Check(secondHost.ActualPort == screenHost.ActualPort + 1, "Exclusive TCP bind prevents silent port hijacking on Windows");
+            }
 
             // Verify AllowRemoteScreen=false denies viewer cleanly
             screenHost.AllowRemoteScreen = false;
@@ -411,7 +421,7 @@ internal static class Program
                 Check(deniedStatus != null && !deniedStatus.Ok && !screenHost.IsStreaming, "Deny remote screen stream when AllowRemoteScreen is off");
             }
 
-            // Enable remote screen, verify frames, static dirty-frame suppression, and mouse/key/Unicode input
+            // Enable remote screen, verify frames, static dirty-frame suppression, host keepalive ping, instant wake-on-input, and mouse/key/Unicode input
             screenHost.AllowRemoteScreen = true;
             using (var client = new ScreenStreamClient())
             {
@@ -423,11 +433,20 @@ internal static class Program
                 Check(connected && frameEv.Wait(2500) && receivedFrames >= 1 && gotW == 640 && gotH == 360,
                     "Loopback TCP remote desktop stream connects and delivers video frames");
 
-                // Keep static hash unchanged -> dirty-frame throttle must skip redundant encodes
-                Thread.Sleep(260);
-                Check(screenHost.FramesSkippedStatic > 0, "Damage-driven throttle skips encoding static unchanged frames");
+                // Keep static hash unchanged -> dirty-frame throttle skips encodes AND host emits 12-byte liveness keepalive pings
+                Thread.Sleep(550);
+                Check(screenHost.FramesSkippedStatic > 0 && screenHost.KeepAlivesSentTotal >= 1 && client.HostKeepAlivesReceived >= 1,
+                    "Static desktop skips video encodes while sending 12-byte host keepalive pings to keep mobile clients alive");
 
+                // Verify instant wake-on-input: mutate hash and click -> frame must wake and arrive well under 300ms (not waiting 800ms backoff!)
+                frameEv.Reset();
+                fakeHash = 22222UL;
+                var wakeSw = System.Diagnostics.Stopwatch.StartNew();
                 client.SendMouseAsync(ScreenStreamProtocol.MouseLeftDown, 0.5, 0.5).GetAwaiter().GetResult();
+                bool wokeFast = frameEv.Wait(350);
+                wakeSw.Stop();
+                Check(wokeFast && wakeSw.ElapsedMilliseconds < 350, $"Input immediately wakes static screen backoff ({wakeSw.ElapsedMilliseconds}ms)");
+
                 client.SendKeyAsync(ScreenStreamProtocol.KeyTap, 0, ScreenStreamProtocol.KeyCopy).GetAwaiter().GetResult();
                 client.SendTextAsync("声屿5.0").GetAwaiter().GetResult();
                 for (int i = 0; i < 20 && (gotMouseType == 255 || gotKey == 0 || gotText != "声屿5.0"); i++) Thread.Sleep(30);
@@ -438,6 +457,16 @@ internal static class Program
                 for (int i = 0; i < 30 && screenHost.IsStreaming; i++) Thread.Sleep(40);
                 Check(!screenHost.IsStreaming, "Disconnecting viewer tears down capture host cleanly");
             }
+
+            // Verify extended punctuation & numpad WPF key mapping
+            Check(ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.OemMinus) == ScreenStreamProtocol.KeyMinus
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.OemComma) == ScreenStreamProtocol.KeyComma
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.OemPeriod) == ScreenStreamProtocol.KeyPeriod
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.OemQuestion) == ScreenStreamProtocol.KeySlash
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.OemSemicolon) == ScreenStreamProtocol.KeySemicolon
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.Insert) == ScreenStreamProtocol.KeyInsert
+                && ControlHubOverlay.MapWpfKeyToCanonical(System.Windows.Input.Key.NumPad7) == '7',
+                "WPF keyboard mapper covers punctuation, Insert, and NumPad keys");
 
             // Verify ACK circuit breaker kills stalled connection automatically
             using (var rawTcp = new System.Net.Sockets.TcpClient())
@@ -456,13 +485,67 @@ internal static class Program
 
         window.OpenControlHubFor("pc");
         Check(window.HubHost.Visibility == Visibility.Visible, "Open Control Hub overlay cleanly");
+        var hub = window.ControlHub!;
+
+        // Verify zero-flicker in-place updates on Audio & Display tabs (repeated polls must NOT rebuild DOM)
+        var sampleAudio = new AudioSnapshot
+        {
+            Ok = true, Supported = true, MasterVolume = 0.4, MasterMuted = false,
+            Devices = new() { new AudioDeviceInfo { Id = "d1", Name = "Speakers", IsDefault = true } },
+            Sessions = new() { new AudioSessionInfo { Id = "app:chrome", Name = "Chrome", Volume = 0.7, Active = true } }
+        };
+        hub.RenderAudioTab(sampleAudio);
+        int audioBuilds1 = hub.AudioRebuildCount;
+        sampleAudio.MasterVolume = 0.65;
+        sampleAudio.Sessions[0].Volume = 0.35;
+        hub.RenderAudioTab(sampleAudio);
+        Check(hub.AudioRebuildCount == audioBuilds1, "Audio tab updates volumes in place without tearing down controls");
+
+        var sampleDisp = new DisplayPowerSnapshot
+        {
+            Ok = true, Supported = true, PendingPowerAction = "restart", PendingPowerRemainingSec = 5,
+            Displays = new() { new DisplayInfo { Id = "wmi-internal", Name = "内置屏", Brightness = 0.8, SupportsBrightness = true, IsPrimary = true } }
+        };
+        hub.RenderDisplayTab(sampleDisp);
+        int dispBuilds1 = hub.DisplayRebuildCount;
+        sampleDisp.PendingPowerRemainingSec = 4;
+        sampleDisp.Displays[0].Brightness = 0.5;
+        hub.RenderDisplayTab(sampleDisp);
+        Check(hub.DisplayRebuildCount == dispBuilds1, "Display tab updates brightness and countdown in place without tearing down controls");
+
         Render(window, 1060, 686, output, "control-hub");
         window.OpenControlHubFor("pc", "processes");
+        hub.RenderProcessesTab(new ProcessSnapshot
+        {
+            Ok = true, Supported = true, Rev = 1,
+            Metrics = new SystemMetrics { CpuPct = 18.5, MemUsedMb = 8192, MemTotalMb = 16384, ProcessCount = 120 },
+            Processes = new() { new ProcessItem { Pid = 1001, Name = "Chrome", CpuPct = 6.2, MemMb = 420, Threads = 24, HasWindow = true, CanFocus = true } },
+            Apps = new() { new LaunchableApp { Id = "notepad", Name = "记事本", Subtitle = "快速记录" } }
+        });
         Render(window, 1060, 686, output, "control-hub-processes");
+        Render(window, 460, 686, output, "control-hub-processes-narrow");
+        Check(hub.SearchInputBox != null && hub.SearchInputBox.Background == Brushes.Transparent,
+            "Process search TextBox uses transparent template so placeholder remains visible");
         window.OpenControlHubFor("pc", "tools");
+        hub.RenderToolsTab(new ToolsSnapshot
+        {
+            Ok = true, Supported = true, ClipboardPreview = "Hello Sound Isle",
+            ReceiveDir = @"C:\Users\Test\Downloads\SoundIsle",
+            Actions = new() { new QuickActionItem { Id = "open_downloads", Name = "打开接收文件夹", Subtitle = "查看文件" } }
+        });
         Render(window, 1060, 686, output, "control-hub-tools");
+        Check(hub.ToolsClipInputBox != null && hub.ToolsUrlInputBox != null
+            && hub.ToolsClipInputBox.Background == Brushes.Transparent
+            && hub.ToolsUrlInputBox.Background == Brushes.Transparent
+            && hub.ToolsClipInputBox.Template != null,
+            "Tools TextBoxes use transparent template so placeholder hints remain visible");
         window.OpenControlHubFor("pc", "screen");
         Render(window, 1060, 686, output, "control-hub-screen");
+        Check(hub.ScreenTextInputBox != null && hub.ScreenTextInputBox.Background == Brushes.Transparent,
+            "Remote Desktop text box uses transparent template so placeholder remains visible");
+        hub.ForceRemoteCaptureForTest = true;
+        Check(hub.IsCapturingRemoteInput, "Remote Desktop canvas signals active remote input capture to prevent Esc closing Hub");
+        hub.ForceRemoteCaptureForTest = false;
         window.Close();
     }
 

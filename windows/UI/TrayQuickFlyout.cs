@@ -369,7 +369,7 @@ public sealed class TrayQuickFlyout : Window
         _quickGrid.Children.Add(wakeBtn);
     }
 
-    private static Button MakeMiniAction(string glyph, string title, string sub, bool active, Action onClick)
+    private static Button MakeMiniAction(string glyph, string title, string sub, bool active, Func<Task> onClick)
     {
         var g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -398,7 +398,10 @@ public sealed class TrayQuickFlyout : Window
             pressedBg: HubUiKit.BgCardPressed,
             borderColor: active ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
             cornerRadius: 12, padding: new Thickness(12, 9, 12, 9), minHeight: 50, tooltip: $"{title}：{sub}");
-        btn.Click += (_, _) => onClick();
+        btn.Click += async (_, _) =>
+        {
+            try { await onClick(); } catch { }
+        };
         return btn;
     }
 

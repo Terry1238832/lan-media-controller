@@ -75,6 +75,7 @@ public static class ScreenStreamProtocol
     public const ushort KeyEnd = 15;
     public const ushort KeyPageUp = 16;
     public const ushort KeyPageDown = 17;
+    public const ushort KeyInsert = 18;
     public const ushort KeyCopy = 100;
     public const ushort KeyPaste = 101;
     public const ushort KeyUndo = 102;
@@ -83,6 +84,17 @@ public static class ScreenStreamProtocol
     public const ushort KeyShowDesktop = 105;
     public const ushort KeySearch = 106;
     public const ushort KeyCloseWindow = 107;
+    public const ushort KeyMinus = 120;
+    public const ushort KeyEqual = 121;
+    public const ushort KeyLeftBracket = 122;
+    public const ushort KeyRightBracket = 123;
+    public const ushort KeyBackslash = 124;
+    public const ushort KeySemicolon = 125;
+    public const ushort KeyQuote = 126;
+    public const ushort KeyGrave = 127;
+    public const ushort KeyComma = 128;
+    public const ushort KeyPeriod = 129;
+    public const ushort KeySlash = 130;
 
     public static byte[] EncodeFrame(byte type, byte flags, uint seq, ReadOnlySpan<byte> payload)
     {

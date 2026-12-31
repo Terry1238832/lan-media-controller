@@ -81,6 +81,7 @@ class ControlHubDialog(
     private var screenControlRow: LinearLayout? = null
     private var screenStatsText: TextView? = null
     private var screenImageView: ImageView? = null
+    private var screenCursorDot: View? = null
     private var screenPlaceholder: TextView? = null
     private var screenTextInput: EditText? = null
     private var screenHostStatus: ScreenHostStatus? = null
@@ -91,6 +92,33 @@ class ControlHubDialog(
     private var cursorNormY: Double = 0.5
     private var screenLastError: String = ""
     private var lastTouchMoveMs: Long = 0L
+
+    // In-place Audio & Display update bindings (zero flicker on 3s/1s polls)
+    private var audioStructureKey: String = ""
+    private var audioMasterSeek: SeekBar? = null
+    private var audioMasterPct: TextView? = null
+    private val audioSessionBindings = HashMap<String, Pair<SeekBar, TextView>>()
+
+    private var displayStructureKey: String = ""
+    private var displayCountdownBtn: TextView? = null
+    private val displayBrightnessBindings = HashMap<String, Pair<SeekBar, TextView>>()
+
+    private val powerCountdownTick = object : Runnable {
+        override fun run() {
+            if (!showing || activeTab != "display") return
+            val snap = displaySnap ?: return
+            if (snap.pendingPowerRemainingSec <= 1) {
+                displaySnap = snap.copy(pendingPowerAction = "", pendingPowerRemainingSec = 0)
+                renderDisplayTab(displaySnap!!)
+                return
+            }
+            val next = snap.copy(pendingPowerRemainingSec = snap.pendingPowerRemainingSec - 1)
+            displaySnap = next
+            val label = if (next.pendingPowerAction == "restart") "重启" else "关机"
+            displayCountdownBtn?.text = "目标电脑将在 ${next.pendingPowerRemainingSec} 秒后$label — 点击立即取消"
+            main.postDelayed(this, 1000L)
+        }
+    }
 
     private val searchDebounce = Runnable {
         if (!showing || activeTab != "processes") return@Runnable
@@ -156,10 +184,9 @@ class ControlHubDialog(
             showing = false
             main.removeCallbacks(leasePoller)
             main.removeCallbacks(searchDebounce)
-            procRoot = null
-            toolsRoot = null
-            screenRoot = null
-            screenClient?.disconnect(silent = true)
+            main.removeCallbacks(powerCountdownTick)
+            resetTabCaches()
+            screenClient?.release()
             screenClient = null
             SyncEngine.releaseLease(targetId)
             onDismissed()
@@ -172,6 +199,20 @@ class ControlHubDialog(
         rebuildTabs()
         renderLoading()
         main.post(leasePoller)
+    }
+
+    private fun resetTabCaches() {
+        main.removeCallbacks(powerCountdownTick)
+        procRoot = null
+        toolsRoot = null
+        screenRoot = null
+        audioStructureKey = ""
+        audioMasterSeek = null
+        audioMasterPct = null
+        audioSessionBindings.clear()
+        displayStructureKey = ""
+        displayCountdownBtn = null
+        displayBrightnessBindings.clear()
     }
 
     fun dismiss() {
@@ -294,9 +335,7 @@ class ControlHubDialog(
                 processSnap = null
                 toolsSnap = null
                 lastProcessRev = 0L
-                procRoot = null
-                toolsRoot = null
-                screenRoot = null
+                resetTabCaches()
                 screenLastError = ""
                 screenHostStatus = null
                 screenClient?.disconnect(silent = true)
@@ -334,9 +373,7 @@ class ControlHubDialog(
             if (activeTab == "screen") screenClient?.disconnect(silent = true)
             activeTab = id
             lastProcessRev = 0L
-            procRoot = null
-            toolsRoot = null
-            screenRoot = null
+            resetTabCaches()
             rebuildTabs()
             if (id == "screen") {
                 renderScreenTab()
@@ -366,7 +403,7 @@ class ControlHubDialog(
         val tid = targetId
         val tab = activeTab
         if (tab == "screen") {
-            renderScreenTab()
+            if (screenRoot == null) renderScreenTab()
             return
         }
         if (renew) SyncEngine.renewLease(tid, listOf(tab))
@@ -483,10 +520,35 @@ class ControlHubDialog(
         }
     }
 
+    private fun buildAudioStructureKey(snap: AudioSnapshot): String {
+        val devs = snap.devices.joinToString("|") { "${it.id}:${if (it.isDefault) 1 else 0}:${it.name}" }
+        val sess = snap.sessions.joinToString("|") { "${it.id}:${it.name}:${if (it.muted) 1 else 0}:${if (it.active) 1 else 0}" }
+        return "${snap.ok}:${snap.supported}:${snap.error}:${snap.note}:${snap.masterMuted}::$devs::$sess"
+    }
+
     private fun renderAudioTab(snap: AudioSnapshot) {
+        main.removeCallbacks(powerCountdownTick)
         procRoot = null
         toolsRoot = null
         screenRoot = null
+        displayStructureKey = ""
+
+        val key = buildAudioStructureKey(snap)
+        if (key == audioStructureKey && audioMasterSeek != null) {
+            audioMasterSeek?.progress = (snap.masterVolume.coerceIn(0.0, 1.0) * 100).roundToInt()
+            audioMasterPct?.text = "${(snap.masterVolume * 100).roundToInt()}%"
+            for (s in snap.sessions) {
+                audioSessionBindings[s.id]?.let { (sb, tv) ->
+                    sb.progress = (s.volume.coerceIn(0.0, 1.0) * 100).roundToInt()
+                    tv.text = "${(s.volume * 100).roundToInt()}%"
+                }
+            }
+            return
+        }
+        audioStructureKey = key
+        audioMasterSeek = null
+        audioMasterPct = null
+        audioSessionBindings.clear()
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -525,6 +587,8 @@ class ControlHubDialog(
         row.addView(muteBtn, LinearLayout.LayoutParams(WRAP_CONTENT, dp(46)).apply { marginEnd = dp(8) })
         row.addView(seek, LinearLayout.LayoutParams(0, dp(48), 1f))
         row.addView(pct, LinearLayout.LayoutParams(dp(48), WRAP_CONTENT))
+        audioMasterSeek = seek
+        audioMasterPct = pct
         masterCard.addView(row, MATCH_PARENT, WRAP_CONTENT)
 
         // 2. Output Devices
@@ -609,16 +673,45 @@ class ControlHubDialog(
                 }
                 bottom.addView(sMute, LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { marginEnd = dp(8) })
                 bottom.addView(sSeek, LinearLayout.LayoutParams(0, dp(48), 1f))
+                audioSessionBindings[s.id] = sSeek to sPct
                 box.addView(bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
                 mixerCard.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
             }
         }
     }
 
+    private fun buildDisplayStructureKey(snap: DisplayPowerSnapshot): String {
+        val disps = snap.displays.joinToString("|") { "${it.id}:${it.name}:${if (it.supportsBrightness) 1 else 0}:${if (it.isPrimary) 1 else 0}" }
+        val hasCountdown = snap.pendingPowerAction.isNotEmpty() && snap.pendingPowerRemainingSec > 0
+        return "${snap.ok}:${snap.supported}:${snap.error}:${snap.note}:${snap.allowRemotePower}:${snap.keepAwake}:$hasCountdown:${snap.pendingPowerAction}::$disps"
+    }
+
     private fun renderDisplayTab(snap: DisplayPowerSnapshot) {
         procRoot = null
         toolsRoot = null
         screenRoot = null
+        audioStructureKey = ""
+
+        val key = buildDisplayStructureKey(snap)
+        if (key == displayStructureKey && bodyStack.childCount > 0) {
+            main.removeCallbacks(powerCountdownTick)
+            if (snap.pendingPowerAction.isNotEmpty() && snap.pendingPowerRemainingSec > 0) {
+                val label = if (snap.pendingPowerAction == "restart") "重启" else "关机"
+                displayCountdownBtn?.text = "目标电脑将在 ${snap.pendingPowerRemainingSec} 秒后$label — 点击立即取消"
+                main.postDelayed(powerCountdownTick, 1000L)
+            }
+            for (d in snap.displays) {
+                displayBrightnessBindings[d.id]?.let { (sb, tv) ->
+                    sb.progress = (d.brightness.coerceIn(0.0, 1.0) * 100).roundToInt()
+                    tv.text = "${(d.brightness * 100).roundToInt()}%"
+                }
+            }
+            return
+        }
+        main.removeCallbacks(powerCountdownTick)
+        displayStructureKey = key
+        displayCountdownBtn = null
+        displayBrightnessBindings.clear()
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -645,7 +738,9 @@ class ControlHubDialog(
                     }
                 }
             }
+            displayCountdownBtn = cancelBanner
             bodyStack.addView(cancelBanner, LinearLayout.LayoutParams(MATCH_PARENT, dp(52)).apply { bottomMargin = dp(12) })
+            main.postDelayed(powerCountdownTick, 1000L)
         }
 
         // Brightness card
@@ -685,6 +780,7 @@ class ControlHubDialog(
                         }
                     }
                 }
+                displayBrightnessBindings[disp.id] = bSeek to pct
                 box.addView(bSeek, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)))
             } else {
                 box.addView(TextView(activity).apply {
@@ -772,8 +868,11 @@ class ControlHubDialog(
     // ==================== Task Manager Tab (Persistent Search Input + Virtual Refresh) ====================
 
     private fun renderProcessesTab(snap: ProcessSnapshot) {
+        main.removeCallbacks(powerCountdownTick)
         toolsRoot = null
         screenRoot = null
+        audioStructureKey = ""
+        displayStructureKey = ""
         if (!snap.supported) {
             procRoot = null
             bodyStack.removeAllViews()
@@ -1192,8 +1291,11 @@ class ControlHubDialog(
     }
 
     private fun renderToolsTab(snap: ToolsSnapshot) {
+        main.removeCallbacks(powerCountdownTick)
         procRoot = null
         screenRoot = null
+        audioStructureKey = ""
+        displayStructureKey = ""
         if (!snap.supported) {
             toolsRoot = null
             bodyStack.removeAllViews()
@@ -1416,12 +1518,18 @@ class ControlHubDialog(
     }
 
     private fun renderScreenTab() {
+        main.removeCallbacks(powerCountdownTick)
         procRoot = null
         toolsRoot = null
-        if (targetId == SyncEngine.deviceId) {
+        audioStructureKey = ""
+        displayStructureKey = ""
+
+        val peer = SyncEngine.getNearbyPeersSnapshot().firstOrNull { it.deviceId == targetId }
+        val isMobileTarget = targetId == SyncEngine.deviceId || peer?.platform == "ios" || peer?.platform == "android"
+        if (isMobileTarget) {
             screenRoot = null
             bodyStack.removeAllViews()
-            addBanner("Android 手机端作为远程桌面遥控端；请切换到局域网 Windows 或 Mac 电脑即可开启实时看屏与触控操控。", false)
+            addBanner("手机端（Android / iOS）暂不作为远程桌面被控端；请切换到局域网 Windows 或 Mac 电脑即可开启实时看屏与触控操控。", false)
             return
         }
 
@@ -1434,6 +1542,36 @@ class ControlHubDialog(
         updateScreenControls()
     }
 
+    private fun computeImageContentRect(iv: ImageView): android.graphics.RectF {
+        val d = iv.drawable
+        if (d == null || d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) {
+            return android.graphics.RectF(0f, 0f, iv.width.toFloat(), iv.height.toFloat())
+        }
+        val rect = android.graphics.RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        iv.imageMatrix.mapRect(rect)
+        rect.offset(iv.paddingLeft.toFloat(), iv.paddingTop.toFloat())
+        if (rect.width() < 4f || rect.height() < 4f) {
+            return android.graphics.RectF(0f, 0f, iv.width.toFloat(), iv.height.toFloat())
+        }
+        return rect
+    }
+
+    private fun updateCursorDotPosition() {
+        val dot = screenCursorDot ?: return
+        val iv = screenImageView ?: return
+        if (!screenTrackpadMode || screenClient?.isConnected != true || iv.drawable == null) {
+            dot.visibility = View.GONE
+            return
+        }
+        val rect = computeImageContentRect(iv)
+        val cx = rect.left + (cursorNormX * rect.width()).toFloat()
+        val cy = rect.top + (cursorNormY * rect.height()).toFloat()
+        val half = dp(6)
+        dot.translationX = (cx - half).coerceIn(0f, (iv.width - dp(12)).coerceAtLeast(0).toFloat())
+        dot.translationY = (cy - half).coerceIn(0f, (iv.height - dp(12)).coerceAtLeast(0).toFloat())
+        dot.visibility = View.VISIBLE
+    }
+
     private fun ensureScreenClient(): ScreenStreamClient {
         screenClient?.let { return it }
         val c = ScreenStreamClient(
@@ -1443,6 +1581,7 @@ class ControlHubDialog(
                     screenImageView?.setImageBitmap(bmp)
                     screenPlaceholder?.visibility = View.GONE
                     screenStatsText?.text = stats
+                    updateCursorDotPosition()
                 }
             },
             onStatus = { st ->
@@ -1460,7 +1599,14 @@ class ControlHubDialog(
                     if (reason.isNotBlank()) screenLastError = reason
                     screenImageView?.setImageBitmap(null)
                     screenPlaceholder?.visibility = View.VISIBLE
+                    screenCursorDot?.visibility = View.GONE
                     updateScreenControls()
+                }
+            },
+            onKeepAlive = { stats ->
+                main.post {
+                    if (!showing || activeTab != "screen") return@post
+                    screenStatsText?.text = stats
                 }
             }
         )
@@ -1508,6 +1654,9 @@ class ControlHubDialog(
         iv.setOnTouchListener { v, ev ->
             val client = screenClient
             if (client == null || !client.isConnected || v.width <= 4 || v.height <= 4) return@setOnTouchListener false
+            val contentRect = computeImageContentRect(iv)
+            val cw = contentRect.width().coerceAtLeast(1f).toDouble()
+            val ch = contentRect.height().coerceAtLeast(1f).toDouble()
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -1515,8 +1664,8 @@ class ControlHubDialog(
                     startNormX = cursorNormX; startNormY = cursorNormY
                     moved = false
                     if (!screenTrackpadMode) {
-                        cursorNormX = (ev.x / v.width.toDouble()).coerceIn(0.0, 1.0)
-                        cursorNormY = (ev.y / v.height.toDouble()).coerceIn(0.0, 1.0)
+                        cursorNormX = ((ev.x - contentRect.left) / cw).coerceIn(0.0, 1.0)
+                        cursorNormY = ((ev.y - contentRect.top) / ch).coerceIn(0.0, 1.0)
                         client.sendMouse(ScreenStreamClient.MOUSE_LEFT_DOWN, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
                     }
                     true
@@ -1524,14 +1673,15 @@ class ControlHubDialog(
                 MotionEvent.ACTION_MOVE -> {
                     if (kotlin.math.abs(ev.x - downX) > dp(4) || kotlin.math.abs(ev.y - downY) > dp(4)) moved = true
                     if (screenTrackpadMode) {
-                        cursorNormX = (startNormX + (ev.x - downX) / v.width.toDouble() * 1.4).coerceIn(0.0, 1.0)
-                        cursorNormY = (startNormY + (ev.y - downY) / v.height.toDouble() * 1.4).coerceIn(0.0, 1.0)
+                        cursorNormX = (startNormX + (ev.x - downX) / cw * 1.4).coerceIn(0.0, 1.0)
+                        cursorNormY = (startNormY + (ev.y - downY) / ch * 1.4).coerceIn(0.0, 1.0)
                     } else {
-                        cursorNormX = (ev.x / v.width.toDouble()).coerceIn(0.0, 1.0)
-                        cursorNormY = (ev.y / v.height.toDouble()).coerceIn(0.0, 1.0)
+                        cursorNormX = ((ev.x - contentRect.left) / cw).coerceIn(0.0, 1.0)
+                        cursorNormY = ((ev.y - contentRect.top) / ch).coerceIn(0.0, 1.0)
                     }
+                    updateCursorDotPosition()
                     val now = System.currentTimeMillis()
-                    if (now - lastTouchMoveMs >= 25L) {
+                    if (now - lastTouchMoveMs >= 20L) {
                         lastTouchMoveMs = now
                         client.sendMouse(ScreenStreamClient.MOUSE_MOVE, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
                     }
@@ -1553,6 +1703,17 @@ class ControlHubDialog(
             }
         }
         screenImageView = iv
+        val dot = View(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentAmber)
+                setStroke(dp(1), Color.WHITE)
+            }
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        screenCursorDot = dot
         screenPlaceholder = TextView(activity).apply {
             text = "按需远程桌面已就绪（零采集、零流量）\n点击上方「连接远程桌面」开始实时看屏与触控\n画面静止自动 0 fps · 切离页面立即断开"
             textSize = 13f
@@ -1561,6 +1722,7 @@ class ControlHubDialog(
             setPadding(dp(18), dp(24), dp(18), dp(24))
         }
         frame.addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        frame.addView(dot, FrameLayout.LayoutParams(dp(12), dp(12)))
         frame.addView(screenPlaceholder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, dp(248)).apply { bottomMargin = dp(10) })
 
@@ -1634,6 +1796,7 @@ class ControlHubDialog(
         val row = screenControlRow ?: return
         row.removeAllViews()
         val connected = screenClient?.isConnected == true
+        val connecting = screenClient?.isConnecting == true
 
         screenBannerSlot?.let { slot ->
             slot.removeAllViews()
@@ -1643,15 +1806,19 @@ class ControlHubDialog(
                 slot.addView(makeBannerView(screenHostStatus!!.note, warning = !screenHostStatus!!.inputAllowed), MATCH_PARENT, WRAP_CONTENT)
             }
         }
-        if (!connected) screenStatsText?.text = "未连接 · 零带宽与 CPU 占用"
+        if (!connected && !connecting) screenStatsText?.text = "未连接 · 零带宽与 CPU 占用"
 
         val connBtn = makePillButton(
-            label = if (connected) "断开连接" else "连接远程桌面",
+            label = when {
+                connected -> "断开连接"
+                connecting -> "正在连接…"
+                else -> "连接远程桌面"
+            },
             fill = if (connected) dangerSoft else accentAmberSoft,
             stroke = if (connected) dangerCoral else accentAmber,
             textColor = if (connected) Color.parseColor("#FFD6D6") else accentAmber
         ) {
-            if (screenClient?.isConnected == true) {
+            if (screenClient?.isConnected == true || screenClient?.isConnecting == true) {
                 screenLastError = ""
                 screenClient?.disconnect()
                 updateScreenControls()
@@ -1695,6 +1862,7 @@ class ControlHubDialog(
             textColor = if (screenTrackpadMode) accentSage else inkSecondary
         ) {
             screenTrackpadMode = !screenTrackpadMode
+            updateCursorDotPosition()
             updateScreenControls()
             Toast.makeText(activity, if (screenTrackpadMode) "触控板模式：滑动移指针，轻点左键" else "直触模式：点击即定位并左键", Toast.LENGTH_SHORT).show()
         }

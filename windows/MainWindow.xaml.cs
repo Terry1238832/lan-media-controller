@@ -417,6 +417,8 @@ public partial class MainWindow : Window
     private void ShowScenes(object sender, RoutedEventArgs e) => ShowPanel(ScenePanel, "风景与声景");
     private void OpenControlHub(object sender, RoutedEventArgs e) => OpenControlHubFor(_selectedId);
 
+    internal ControlHubOverlay? ControlHub => _hub;
+
     internal void OpenControlHubFor(string? targetDeviceId = null, string? tab = null)
     {
         if (_mini) ToggleMini(this, new RoutedEventArgs());
@@ -595,6 +597,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && Deck.Sailing) { Deck.CancelSeek(); e.Handled = true; return; }
         if (HubHost.Visibility == Visibility.Visible)
         {
+            if (_hub != null && _hub.IsCapturingRemoteInput) return;
             if (e.Key == Key.Escape || (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control))
             {
                 _hub?.Close();

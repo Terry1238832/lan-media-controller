@@ -43,6 +43,10 @@ final class MacScreenStreamHost: NSObject {
     static func hasScreenRecordingPermission() -> Bool { CGPreflightScreenCaptureAccess() }
     static func requestScreenRecordingPermission() { _ = CGRequestScreenCaptureAccess() }
     static func hasAccessibilityPermission() -> Bool { AXIsProcessTrusted() }
+    static func requestAccessibilityPermission() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
 
     static func openPrivacySettings(pane: String) {
         let target = pane == "accessibility"
@@ -107,20 +111,38 @@ final class MacScreenStreamHost: NSObject {
             return
         }
 
+        // Enforce 3.5-second handshake timeout so stalled raw sockets never leak.
+        var handshakeCompleted = false
+        let handshakeTimer = DispatchSource.makeTimerSource(queue: netQueue)
+        handshakeTimer.schedule(deadline: .now() + .milliseconds(3500))
+        handshakeTimer.setEventHandler {
+            if !handshakeCompleted {
+                conn.cancel()
+            }
+            handshakeTimer.cancel()
+        }
+        handshakeTimer.resume()
+
         // Read 12-byte handshake header
         readExact(conn: conn, count: ScreenStreamConst.headerSize) { [weak self] header in
             guard let self, let header, header.count == ScreenStreamConst.headerSize,
                   header[0] == ScreenStreamConst.magic0, header[1] == ScreenStreamConst.magic1,
                   header[2] == ScreenStreamConst.typeHelloConfig else {
+                handshakeCompleted = true
+                handshakeTimer.cancel()
                 self?.sendStatusAndClose(conn, status: ScreenHostStatus(ok: false, error: "无效的远程桌面握手帧"))
                 return
             }
             let len = Int(Self.readUInt32BE(header, offset: 8))
             guard len > 0 && len <= 65536 else {
+                handshakeCompleted = true
+                handshakeTimer.cancel()
                 conn.cancel()
                 return
             }
             self.readExact(conn: conn, count: len) { [weak self] payload in
+                handshakeCompleted = true
+                handshakeTimer.cancel()
                 guard let self, let payload,
                       let cfg = try? JSONDecoder().decode(ScreenHelloConfig.self, from: payload) else {
                     self?.sendStatusAndClose(conn, status: ScreenHostStatus(ok: false, error: "握手配置解析失败"))
@@ -223,10 +245,14 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
     private var activeDisplayIndex = 0
     private var watchdogTimer: DispatchSourceTimer?
     private var lastAckMs: Int64 = nowMillis()
+    private var lastOutboundMs: Int64 = nowMillis()
     private var seq: UInt32 = 1
     private var prevHash: UInt64 = 0
     private var forceKeyframe = true
     private var sendInFlight = false
+    private var leftButtonDown = false
+    private var rightButtonDown = false
+    private var middleButtonDown = false
     private var stopped = false
 
     init(host: MacScreenStreamHost, conn: NWConnection, config: ScreenHelloConfig, netQueue: DispatchQueue, captureQueue: DispatchQueue) {
@@ -270,11 +296,23 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
             guard let self else { return }
             self.stateLock.lock()
             let last = self.lastAckMs
+            let lastOut = self.lastOutboundMs
+            let inFlight = self.sendInFlight
             let dead = self.stopped
             self.stateLock.unlock()
             if dead { return }
-            if nowMillis() - last > ScreenStreamConst.ackTimeoutMs || !(self.host?.allowRemoteScreen ?? false) {
+            let now = nowMillis()
+            if now - last > ScreenStreamConst.ackTimeoutMs || !(self.host?.allowRemoteScreen ?? false) {
                 self.stop()
+                return
+            }
+            // Send 12-byte keepalive ping during static screens so mobile clients never hit read timeouts.
+            if !inFlight && now - lastOut >= 2000 {
+                self.stateLock.lock()
+                self.lastOutboundMs = now
+                self.stateLock.unlock()
+                let ping = ScreenStreamConst.encodeFrame(type: ScreenStreamConst.typeKeepAliveAck, flags: 0, seq: 0, payload: Data())
+                self.conn.send(content: ping, completion: .idempotent)
             }
         }
         stateLock.lock(); watchdogTimer = t; stateLock.unlock()
@@ -316,6 +354,7 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
             let scCfg = SCStreamConfiguration()
             scCfg.width = dstW
             scCfg.height = dstH
+            scCfg.scalesToFit = true
             scCfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(maxFps))
             scCfg.showsCursor = true
             scCfg.pixelFormat = kCVPixelFormatType_32BGRA
@@ -421,6 +460,7 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
         prevHash = hash
         forceKeyframe = false
         sendInFlight = true
+        lastOutboundMs = nowMillis()
         let curSeq = seq
         seq &+= 1
         stateLock.unlock()
@@ -570,19 +610,37 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
 
         switch mType {
         case ScreenStreamConst.mouseMove:
-            CGWarpMouseCursorPosition(pt)
-            post(.mouseMoved, .left, 1)
+            stateLock.lock()
+            let lDown = leftButtonDown
+            let rDown = rightButtonDown
+            let mDown = middleButtonDown
+            stateLock.unlock()
+            if lDown {
+                post(.leftMouseDragged, .left, 1)
+            } else if rDown {
+                post(.rightMouseDragged, .right, 1)
+            } else if mDown {
+                post(.otherMouseDragged, .center, 1)
+            } else {
+                post(.mouseMoved, .left, 1)
+            }
         case ScreenStreamConst.mouseLeftDown:
+            stateLock.lock(); leftButtonDown = true; stateLock.unlock()
             post(.leftMouseDown, .left, 1)
         case ScreenStreamConst.mouseLeftUp:
+            stateLock.lock(); leftButtonDown = false; stateLock.unlock()
             post(.leftMouseUp, .left, 1)
         case ScreenStreamConst.mouseRightDown:
+            stateLock.lock(); rightButtonDown = true; stateLock.unlock()
             post(.rightMouseDown, .right, 1)
         case ScreenStreamConst.mouseRightUp:
+            stateLock.lock(); rightButtonDown = false; stateLock.unlock()
             post(.rightMouseUp, .right, 1)
         case ScreenStreamConst.mouseMiddleDown:
+            stateLock.lock(); middleButtonDown = true; stateLock.unlock()
             post(.otherMouseDown, .center, 1)
         case ScreenStreamConst.mouseMiddleUp:
+            stateLock.lock(); middleButtonDown = false; stateLock.unlock()
             post(.otherMouseUp, .center, 1)
         case ScreenStreamConst.mouseDoubleClick:
             post(.leftMouseDown, .left, 1)
@@ -590,7 +648,9 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
             post(.leftMouseDown, .left, 2)
             post(.leftMouseUp, .left, 2)
         case ScreenStreamConst.mouseWheel:
+            post(.mouseMoved, .left, 1)
             if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: Int32(wheelDelta * 3), wheel2: Int32(wheelHDelta * 3), wheel3: 0) {
+                ev.location = pt
                 ev.post(tap: .cghidEventTap)
             }
         default:
@@ -642,13 +702,28 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
     private func injectUnicodeText(_ text: String) {
         let utf16 = Array(text.utf16)
         guard !utf16.isEmpty else { return }
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
-            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            down.post(tap: .cghidEventTap)
-        }
-        if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
-            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-            up.post(tap: .cghidEventTap)
+        // macOS CGEvent.keyboardSetUnicodeString truncates beyond 20 UTF-16 code units;
+        // chunk safely in slices of <= 16 without splitting UTF-16 surrogate pairs (Emoji).
+        var idx = 0
+        while idx < utf16.count {
+            var end = min(utf16.count, idx + 16)
+            if end < utf16.count {
+                let lastUnit = utf16[end - 1]
+                if lastUnit >= 0xD800 && lastUnit <= 0xDBFF {
+                    end -= 1
+                }
+            }
+            if end <= idx { end = min(utf16.count, idx + 2) }
+            let slice = Array(utf16[idx..<end])
+            if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
+                down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: slice)
+                down.post(tap: .cghidEventTap)
+            }
+            if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+                up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: slice)
+                up.post(tap: .cghidEventTap)
+            }
+            idx = end
         }
     }
 
@@ -659,6 +734,7 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
         case ScreenStreamConst.keyTab: return 48
         case ScreenStreamConst.keyBackspace: return 51
         case ScreenStreamConst.keyDelete: return 117
+        case ScreenStreamConst.keyInsert: return 114
         case ScreenStreamConst.keySpace: return 49
         case ScreenStreamConst.keyLeft: return 123
         case ScreenStreamConst.keyRight: return 124
@@ -668,6 +744,17 @@ private final class ActiveStreamSession: NSObject, SCStreamOutput, SCStreamDeleg
         case ScreenStreamConst.keyEnd: return 119
         case ScreenStreamConst.keyPageUp: return 116
         case ScreenStreamConst.keyPageDown: return 121
+        case ScreenStreamConst.keyMinus: return 27
+        case ScreenStreamConst.keyEqual: return 24
+        case ScreenStreamConst.keyLeftBracket: return 33
+        case ScreenStreamConst.keyRightBracket: return 30
+        case ScreenStreamConst.keyBackslash: return 42
+        case ScreenStreamConst.keySemicolon: return 41
+        case ScreenStreamConst.keyQuote: return 39
+        case ScreenStreamConst.keyGrave: return 50
+        case ScreenStreamConst.keyComma: return 43
+        case ScreenStreamConst.keyPeriod: return 47
+        case ScreenStreamConst.keySlash: return 44
         case 30: return 122; case 31: return 120; case 32: return 99; case 33: return 118
         case 34: return 96; case 35: return 97; case 36: return 98; case 37: return 100
         case 38: return 101; case 39: return 109; case 40: return 103; case 41: return 111

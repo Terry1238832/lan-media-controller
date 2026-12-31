@@ -25,6 +25,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
     private readonly Action<byte, byte, ushort>? _keyOverride;
     private readonly Action<string>? _textOverride;
     private readonly int _ackTimeoutMs;
+    private readonly int _hostKeepAliveMs;
 
     private TcpListener? _listener;
     private CancellationTokenSource? _hostCts;
@@ -34,6 +35,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
     private volatile bool _isStreaming;
     private long _framesSentTotal;
     private long _framesSkippedStatic;
+    private long _keepAlivesSentTotal;
     private bool _disposed;
 
     public int ActualPort { get; private set; } = ScreenStreamProtocol.DefaultStreamPort;
@@ -50,19 +52,22 @@ public sealed class WindowsScreenStreamHost : IDisposable
     public bool IsStreaming => _isStreaming;
     internal long FramesSentTotal => Interlocked.Read(ref _framesSentTotal);
     internal long FramesSkippedStatic => Interlocked.Read(ref _framesSkippedStatic);
+    internal long KeepAlivesSentTotal => Interlocked.Read(ref _keepAlivesSentTotal);
 
     public WindowsScreenStreamHost(
         Func<int, int, int, (int width, int height, byte[] jpegBytes, ulong hash)>? captureOverride = null,
         Action<byte, double, double, short>? mouseOverride = null,
         Action<byte, byte, ushort>? keyOverride = null,
         Action<string>? textOverride = null,
-        int ackTimeoutMs = ScreenStreamProtocol.AckTimeoutMs)
+        int ackTimeoutMs = ScreenStreamProtocol.AckTimeoutMs,
+        int hostKeepAliveMs = 2000)
     {
         _captureOverride = captureOverride;
         _mouseOverride = mouseOverride;
         _keyOverride = keyOverride;
         _textOverride = textOverride;
         _ackTimeoutMs = Math.Clamp(ackTimeoutMs, 300, 15000);
+        _hostKeepAliveMs = Math.Clamp(hostKeepAliveMs, 250, 8000);
     }
 
     public void Start(int preferredPort = ScreenStreamProtocol.DefaultStreamPort)
@@ -76,7 +81,8 @@ public sealed class WindowsScreenStreamHost : IDisposable
                 try
                 {
                     var listener = new TcpListener(IPAddress.Any, port);
-                    listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    // On Windows, SO_REUSEADDR allows silent port hijacking; require exclusive bind instead.
+                    listener.ExclusiveAddressUse = true;
                     listener.Start();
                     _listener = listener;
                     ActualPort = port;
@@ -178,6 +184,12 @@ public sealed class WindowsScreenStreamHost : IDisposable
 
             _isStreaming = true;
             var writeLock = new SemaphoreSlim(1, 1);
+            var wakeSignal = new SemaphoreSlim(0, 1);
+            void SignalWake()
+            {
+                Interlocked.Exchange(ref wakeFlag, 1);
+                try { if (wakeSignal.CurrentCount == 0) wakeSignal.Release(); } catch { }
+            }
             int displayIndex = Math.Max(0, cfg.DisplayIndex);
             int maxWidth = Math.Clamp(cfg.MaxWidth <= 0 ? 1280 : cfg.MaxWidth, 480, 2560);
             int maxFps = Math.Clamp(cfg.MaxFps <= 0 ? 24 : cfg.MaxFps, 5, 60);
@@ -185,6 +197,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
             int forceKeyframe = 1;
             int wakeFlag = 1;
             long lastAckMs = ProtocolJson.NowMillis();
+            long lastOutboundMs = ProtocolJson.NowMillis();
 
             try
             {
@@ -220,7 +233,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                                     maxFps = Math.Clamp(re.MaxFps <= 0 ? maxFps : re.MaxFps, 5, 60);
                                     quality = Math.Clamp(re.Quality <= 0 ? quality : re.Quality, 40, 92);
                                     Interlocked.Exchange(ref forceKeyframe, 1);
-                                    Interlocked.Exchange(ref wakeFlag, 1);
+                                    SignalWake();
                                     await SendFrameLockedAsync(stream, writeLock, ScreenStreamProtocol.TypeHostStatus, 0, 0,
                                         ScreenStreamProtocol.EncodeJson(BuildHostStatus(monitors, displayIndex)), sessionCts.Token);
                                 }
@@ -232,7 +245,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                                     var monList = monitors;
                                     int useIdx = dIdx < monList.Count ? dIdx : displayIndex;
                                     InjectMouse(mType, nx, ny, wd, whd, monList.Count > 0 ? monList[useIdx] : PrimaryFallbackBounds());
-                                    Interlocked.Exchange(ref wakeFlag, 1);
+                                    SignalWake();
                                 }
                                 break;
 
@@ -240,7 +253,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                                 if (ScreenStreamProtocol.TryDecodeKeyPayload(f.Payload, out var kType, out var mods, out var key))
                                 {
                                     InjectKey(kType, mods, key);
-                                    Interlocked.Exchange(ref wakeFlag, 1);
+                                    SignalWake();
                                 }
                                 break;
 
@@ -249,7 +262,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                                 {
                                     var txt = Encoding.UTF8.GetString(f.Payload);
                                     InjectUnicodeText(txt);
-                                    Interlocked.Exchange(ref wakeFlag, 1);
+                                    SignalWake();
                                 }
                                 break;
                         }
@@ -264,6 +277,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                 var jpegCodec = GetJpegCodec();
                 using var reusableMem = new MemoryStream(128 * 1024);
                 Bitmap? scaledBmp = null;
+                byte[]? reusableRowBuf = null;
                 int lastScaledW = 0, lastScaledH = 0;
 
                 try
@@ -293,7 +307,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                             int idx = Math.Clamp(displayIndex, 0, monList.Count - 1);
                             var mon = monList[idx];
                             (capW, capH, hash, encoded) = CaptureAndEncodeMonitor(
-                                mon, maxWidth, quality, jpegCodec, reusableMem, ref scaledBmp, ref lastScaledW, ref lastScaledH, prevHash, wantKey);
+                                mon, maxWidth, quality, jpegCodec, reusableMem, ref scaledBmp, ref reusableRowBuf, ref lastScaledW, ref lastScaledH, prevHash, wantKey);
                         }
 
                         bool changed = wantKey || hash != prevHash || seq == 1;
@@ -308,14 +322,24 @@ public sealed class WindowsScreenStreamHost : IDisposable
                                 (ushort)capW, (ushort)capH, (byte)displayIndex, (byte)monCount, effectiveFps, encoded);
                             await SendFrameLockedAsync(stream, writeLock, ScreenStreamProtocol.TypeVideoFrame, flags, seq++, payload, sessionCts.Token);
                             Interlocked.Increment(ref _framesSentTotal);
+                            lastOutboundMs = ProtocolJson.NowMillis();
                         }
                         else
                         {
                             staticStreak++;
                             Interlocked.Increment(ref _framesSkippedStatic);
+                            // Send a tiny 12-byte zero-payload liveness heartbeat during static screens
+                            // so mobile/desktop clients never hit read timeouts while still keeping 0 fps video traffic.
+                            long nowMs = ProtocolJson.NowMillis();
+                            if (nowMs - lastOutboundMs >= _hostKeepAliveMs)
+                            {
+                                await SendFrameLockedAsync(stream, writeLock, ScreenStreamProtocol.TypeKeepAliveAck, 0, 0, Array.Empty<byte>(), sessionCts.Token);
+                                Interlocked.Increment(ref _keepAlivesSentTotal);
+                                lastOutboundMs = nowMs;
+                            }
                         }
 
-                        // Adaptive damage-driven sleep: active = 1000/maxFps; static desktop backs off to ~1.2 Hz!
+                        // Adaptive damage-driven sleep: immediately interruptible by wakeSignal (< 1ms wake on input!)
                         int targetMs = staticStreak switch
                         {
                             0 => Math.Max(16, 1000 / maxFps),
@@ -326,7 +350,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
                         };
                         int elapsed = (int)(ProtocolJson.NowMillis() - frameStart);
                         int waitMs = Math.Max(10, targetMs - elapsed);
-                        await Task.Delay(waitMs, sessionCts.Token);
+                        await wakeSignal.WaitAsync(waitMs, sessionCts.Token);
                     }
                 }
                 finally
@@ -340,6 +364,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
             catch { }
             finally
             {
+                wakeSignal.Dispose();
                 writeLock.Dispose();
                 sessionCts.Dispose();
                 lock (_lock)
@@ -362,6 +387,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
         ImageCodecInfo? jpegCodec,
         MemoryStream reusableMem,
         ref Bitmap? scaledBmp,
+        ref byte[]? reusableRowBuf,
         ref int lastScaledW,
         ref int lastScaledH,
         ulong prevHash,
@@ -390,7 +416,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
             try
             {
                 SetStretchBltMode(dstDc, HALFTONE);
-                StretchBlt(dstDc, 0, 0, dstW, dstH, screenDc, mon.Left, mon.Top, srcW, srcH, SRCCOPY);
+                StretchBlt(dstDc, 0, 0, dstW, dstH, screenDc, mon.Left, mon.Top, srcW, srcH, SRCCOPY | CAPTUREBLT);
                 DrawCursorOverlay(dstDc, mon, dstW, dstH);
             }
             finally
@@ -403,7 +429,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
             ReleaseDC(IntPtr.Zero, screenDc);
         }
 
-        ulong hash = ComputeFastFrameHash(scaledBmp);
+        ulong hash = ComputeFastFrameHash(scaledBmp, ref reusableRowBuf);
         if (!forceEncode && hash == prevHash)
             return (dstW, dstH, hash, Array.Empty<byte>());
 
@@ -429,9 +455,19 @@ public sealed class WindowsScreenStreamHost : IDisposable
             var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
             if (!GetCursorInfo(out ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
                 return;
-            int relX = ci.ptScreenPos.X - mon.Left;
-            int relY = ci.ptScreenPos.Y - mon.Top;
-            if (relX < -32 || relY < -32 || relX > mon.Width + 32 || relY > mon.Height + 32)
+
+            int hotX = 0, hotY = 0;
+            if (GetIconInfo(ci.hCursor, out var ii))
+            {
+                hotX = ii.xHotspot;
+                hotY = ii.yHotspot;
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+
+            int relX = (ci.ptScreenPos.X - hotX) - mon.Left;
+            int relY = (ci.ptScreenPos.Y - hotY) - mon.Top;
+            if (relX < -48 || relY < -48 || relX > mon.Width + 48 || relY > mon.Height + 48)
                 return;
             int dx = (int)Math.Round(relX * (double)dstW / Math.Max(1, mon.Width));
             int dy = (int)Math.Round(relY * (double)dstH / Math.Max(1, mon.Height));
@@ -440,7 +476,7 @@ public sealed class WindowsScreenStreamHost : IDisposable
         catch { }
     }
 
-    private static ulong ComputeFastFrameHash(Bitmap bmp)
+    private static ulong ComputeFastFrameHash(Bitmap bmp, ref byte[]? reusableRowBuf)
     {
         var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
         var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
@@ -450,17 +486,18 @@ public sealed class WindowsScreenStreamHost : IDisposable
             int stride = Math.Abs(data.Stride);
             int rowStep = Math.Max(1, bmp.Height / 36);
             int colStep = Math.Max(1, bmp.Width / 48);
-            var rowBuf = new byte[stride];
+            if (reusableRowBuf == null || reusableRowBuf.Length < stride)
+                reusableRowBuf = new byte[stride];
 
             for (int y = 0; y < bmp.Height; y += rowStep)
             {
                 IntPtr rowPtr = IntPtr.Add(data.Scan0, y * data.Stride);
-                Marshal.Copy(rowPtr, rowBuf, 0, stride);
+                Marshal.Copy(rowPtr, reusableRowBuf, 0, stride);
                 for (int x = 0; x < bmp.Width; x += colStep)
                 {
                     int off = x * 4;
                     if (off + 2 >= stride) break;
-                    uint px = (uint)(rowBuf[off] | (rowBuf[off + 1] << 8) | (rowBuf[off + 2] << 16));
+                    uint px = (uint)(reusableRowBuf[off] | (reusableRowBuf[off + 1] << 8) | (reusableRowBuf[off + 2] << 16));
                     hash ^= px;
                     hash *= 1099511628211UL;
                 }
@@ -626,22 +663,23 @@ public sealed class WindowsScreenStreamHost : IDisposable
             case ScreenStreamProtocol.KeyCloseWindow: SendChord(VK_MENU, VK_F4); return;
         }
 
-        ushort vk = MapCanonicalToVk(canonicalKey);
+        var (vk, extended) = MapCanonicalToVk(canonicalKey);
         if (vk == 0) return;
 
+        uint extFlag = extended ? KEYEVENTF_EXTENDEDKEY : 0u;
         var list = new List<INPUT>(10);
         if (eventType is ScreenStreamProtocol.KeyDown or ScreenStreamProtocol.KeyTap)
         {
             if ((modifiers & ScreenStreamProtocol.ModCtrl) != 0) list.Add(MakeKey(VK_CONTROL, 0));
             if ((modifiers & ScreenStreamProtocol.ModShift) != 0) list.Add(MakeKey(VK_SHIFT, 0));
             if ((modifiers & ScreenStreamProtocol.ModAlt) != 0) list.Add(MakeKey(VK_MENU, 0));
-            if ((modifiers & ScreenStreamProtocol.ModMeta) != 0) list.Add(MakeKey(VK_LWIN, 0));
-            list.Add(MakeKey(vk, 0));
+            if ((modifiers & ScreenStreamProtocol.ModMeta) != 0) list.Add(MakeKey(VK_LWIN, KEYEVENTF_EXTENDEDKEY));
+            list.Add(MakeKey(vk, extFlag));
         }
         if (eventType is ScreenStreamProtocol.KeyUp or ScreenStreamProtocol.KeyTap)
         {
-            list.Add(MakeKey(vk, KEYEVENTF_KEYUP));
-            if ((modifiers & ScreenStreamProtocol.ModMeta) != 0) list.Add(MakeKey(VK_LWIN, KEYEVENTF_KEYUP));
+            list.Add(MakeKey(vk, extFlag | KEYEVENTF_KEYUP));
+            if ((modifiers & ScreenStreamProtocol.ModMeta) != 0) list.Add(MakeKey(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
             if ((modifiers & ScreenStreamProtocol.ModAlt) != 0) list.Add(MakeKey(VK_MENU, KEYEVENTF_KEYUP));
             if ((modifiers & ScreenStreamProtocol.ModShift) != 0) list.Add(MakeKey(VK_SHIFT, KEYEVENTF_KEYUP));
             if ((modifiers & ScreenStreamProtocol.ModCtrl) != 0) list.Add(MakeKey(VK_CONTROL, KEYEVENTF_KEYUP));
@@ -687,26 +725,38 @@ public sealed class WindowsScreenStreamHost : IDisposable
         SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
     }
 
-    private static ushort MapCanonicalToVk(ushort code) => code switch
+    private static (ushort vk, bool extended) MapCanonicalToVk(ushort code) => code switch
     {
-        ScreenStreamProtocol.KeyEscape => 0x1B,
-        ScreenStreamProtocol.KeyReturn => VK_RETURN,
-        ScreenStreamProtocol.KeyTab => VK_TAB,
-        ScreenStreamProtocol.KeyBackspace => 0x08,
-        ScreenStreamProtocol.KeyDelete => 0x2E,
-        ScreenStreamProtocol.KeySpace => 0x20,
-        ScreenStreamProtocol.KeyLeft => 0x25,
-        ScreenStreamProtocol.KeyUpKey => 0x26,
-        ScreenStreamProtocol.KeyRight => 0x27,
-        ScreenStreamProtocol.KeyDownKey => 0x28,
-        ScreenStreamProtocol.KeyHome => 0x24,
-        ScreenStreamProtocol.KeyEnd => 0x23,
-        ScreenStreamProtocol.KeyPageUp => 0x21,
-        ScreenStreamProtocol.KeyPageDown => 0x22,
-        >= 30 and <= 41 => (ushort)(0x70 + (code - 30)), // F1..F12
-        >= 48 and <= 57 => code,                         // 0..9
-        >= 65 and <= 90 => code,                         // A..Z
-        _ => 0
+        ScreenStreamProtocol.KeyEscape => (0x1B, false),
+        ScreenStreamProtocol.KeyReturn => (VK_RETURN, false),
+        ScreenStreamProtocol.KeyTab => (VK_TAB, false),
+        ScreenStreamProtocol.KeyBackspace => (0x08, false),
+        ScreenStreamProtocol.KeyDelete => (0x2E, true),
+        ScreenStreamProtocol.KeyInsert => (0x2D, true),
+        ScreenStreamProtocol.KeySpace => (0x20, false),
+        ScreenStreamProtocol.KeyLeft => (0x25, true),
+        ScreenStreamProtocol.KeyUpKey => (0x26, true),
+        ScreenStreamProtocol.KeyRight => (0x27, true),
+        ScreenStreamProtocol.KeyDownKey => (0x28, true),
+        ScreenStreamProtocol.KeyHome => (0x24, true),
+        ScreenStreamProtocol.KeyEnd => (0x23, true),
+        ScreenStreamProtocol.KeyPageUp => (0x21, true),
+        ScreenStreamProtocol.KeyPageDown => (0x22, true),
+        ScreenStreamProtocol.KeyMinus => (0xBD, false),
+        ScreenStreamProtocol.KeyEqual => (0xBB, false),
+        ScreenStreamProtocol.KeyLeftBracket => (0xDB, false),
+        ScreenStreamProtocol.KeyRightBracket => (0xDD, false),
+        ScreenStreamProtocol.KeyBackslash => (0xDC, false),
+        ScreenStreamProtocol.KeySemicolon => (0xBA, false),
+        ScreenStreamProtocol.KeyQuote => (0xDE, false),
+        ScreenStreamProtocol.KeyGrave => (0xC0, false),
+        ScreenStreamProtocol.KeyComma => (0xBC, false),
+        ScreenStreamProtocol.KeyPeriod => (0xBE, false),
+        ScreenStreamProtocol.KeySlash => (0xBF, false),
+        >= 30 and <= 41 => ((ushort)(0x70 + (code - 30)), false), // F1..F12
+        >= 48 and <= 57 => (code, false),                         // 0..9
+        >= 65 and <= 90 => (code, false),                         // A..Z
+        _ => (0, false)
     };
 
     private static void SendMouseInputs(params INPUT[] inputs) =>
@@ -746,8 +796,10 @@ public sealed class WindowsScreenStreamHost : IDisposable
     private const int SM_CYVIRTUALSCREEN = 79;
     private const int HALFTONE = 4;
     private const uint SRCCOPY = 0x00CC0020;
+    private const uint CAPTUREBLT = 0x40000000;
     private const uint CURSOR_SHOWING = 0x00000001;
     private const uint DI_NORMAL = 0x0003;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
 
     private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
@@ -800,6 +852,16 @@ public sealed class WindowsScreenStreamHost : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct INPUT { public uint type; public InputUnion u; }
 
     [StructLayout(LayoutKind.Explicit)]
@@ -839,6 +901,12 @@ public sealed class WindowsScreenStreamHost : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorInfo(out CURSORINFO pci);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("user32.dll")]
     private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);

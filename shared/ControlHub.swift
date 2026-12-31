@@ -151,21 +151,16 @@ struct ControlHubSheet: View {
     @State private var screenTextDraft = ""
     #if os(iOS)
     @State private var trackpadMode = true
-    #else
-    @State private var trackpadMode = false
     #endif
     @State private var cursorNormX: Double = 0.5
     @State private var cursorNormY: Double = 0.5
-    @State private var dragStartNormX: Double = 0.5
-    @State private var dragStartNormY: Double = 0.5
-    @State private var dragMoved = false
-    @State private var lastMoveSentMs: Int64 = 0
     @State private var loading = true
     @State private var toastText = ""
     @State private var lastSentMs: Int64 = 0
     @State private var lockSliderUntilMs: Int64 = 0
     @State private var confirmAction: HubConfirmAction? = nil
     @State private var pollTask: Task<Void, Never>? = nil
+    @State private var countdownTask: Task<Void, Never>? = nil
     @State private var searchTask: Task<Void, Never>? = nil
 
     private var endpoints: [HubEndpoint] {
@@ -259,9 +254,24 @@ struct ControlHubSheet: View {
             #endif
             startLeaseLoop()
         }
+        .onChange(of: initialDeviceId) { newId in
+            if !newId.isEmpty && newId != targetId {
+                switchTarget(newId)
+            }
+        }
+        .onChange(of: screenClient.hostStatus) { st in
+            if let st, st.ok {
+                screenDisplayIdx = st.activeDisplayIndex
+            }
+        }
+        .onChange(of: displaySnap?.pendingPowerRemainingSec ?? 0) { rem in
+            syncCountdownTimer(remainingSec: rem)
+        }
         .onDisappear {
             pollTask?.cancel()
             pollTask = nil
+            countdownTask?.cancel()
+            countdownTask = nil
             searchTask?.cancel()
             searchTask = nil
             screenClient.disconnect(clearError: true)
@@ -1300,15 +1310,17 @@ struct ControlHubSheet: View {
                             }
                         }
 
+                        #if os(iOS)
                         procFilterPill(
                             trackpadMode ? "触控板模式" : "直触点击模式",
                             active: trackpadMode,
                             tint: HubPalette.sage,
-                            tip: trackpadMode ? "单指相对移动指针、轻点左键（不遮挡画面）" : "点哪按哪，适合大屏直接点击"
+                            tip: trackpadMode ? "单指滑动移指针、轻点左键、双指轻点右键、双指滑动滚轮" : "点哪按哪，适合大屏直接点击"
                         ) {
                             trackpadMode.toggle()
-                            showToast(trackpadMode ? "已切换：触控板模式（滑动移指针、轻点左键）" : "已切换：直触点击模式（点击即定位并左键）")
+                            showToast(trackpadMode ? "触控板模式：单指移指针/轻点左键，双指右键/滚轮" : "直触模式：点击即定位并左键")
                         }
+                        #endif
 
                         if let displays = screenClient.hostStatus?.displays, displays.count > 1 {
                             ForEach(displays) { d in
@@ -1326,7 +1338,7 @@ struct ControlHubSheet: View {
             .background(HubPalette.bgCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HubPalette.hairline))
 
-            // 2. Interactive Desktop Canvas
+            // 2. Interactive Desktop Canvas (Native AppKit mouse/wheel/keyboard on macOS; dedicated UIKit trackpad/direct-touch on iOS)
             let aspect: CGFloat = (screenClient.frameWidth > 0 && screenClient.frameHeight > 0)
                 ? CGFloat(screenClient.frameWidth) / CGFloat(screenClient.frameHeight)
                 : 16.0 / 9.0
@@ -1342,15 +1354,36 @@ struct ControlHubSheet: View {
                             Image(nsImage: img)
                                 .resizable()
                                 .frame(width: geo.size.width, height: geo.size.height)
+                            MacRemoteInputOverlay(
+                                displayIndex: UInt8(screenDisplayIdx),
+                                hostPlatform: screenClient.hostStatus?.hostPlatform ?? "windows",
+                                onMouse: { ev, nx, ny, wd, whd in
+                                    cursorNormX = nx
+                                    cursorNormY = ny
+                                    screenClient.sendMouse(eventType: ev, normX: nx, normY: ny, wheelDelta: wd, wheelHDelta: whd, displayIndex: UInt8(screenDisplayIdx))
+                                },
+                                onKey: { ev, mods, code in
+                                    screenClient.sendKey(eventType: ev, modifiers: mods, canonicalKey: code)
+                                }
+                            )
+                            .frame(width: geo.size.width, height: geo.size.height)
                             #else
                             Image(uiImage: img)
                                 .resizable()
                                 .frame(width: geo.size.width, height: geo.size.height)
-                            #endif
+                            IOSRemoteTouchOverlay(
+                                trackpadMode: trackpadMode,
+                                cursorNormX: $cursorNormX,
+                                cursorNormY: $cursorNormY,
+                                onMouse: { ev, nx, ny, wd, whd in
+                                    screenClient.sendMouse(eventType: ev, normX: nx, normY: ny, wheelDelta: wd, wheelHDelta: whd, displayIndex: UInt8(screenDisplayIdx))
+                                }
+                            )
+                            .frame(width: geo.size.width, height: geo.size.height)
 
                             if trackpadMode {
                                 Circle()
-                                    .fill(HubPalette.amber.opacity(0.85))
+                                    .fill(HubPalette.amber.opacity(0.88))
                                     .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                                     .frame(width: 12, height: 12)
                                     .offset(
@@ -1359,50 +1392,8 @@ struct ControlHubSheet: View {
                                     )
                                     .allowsHitTesting(false)
                             }
+                            #endif
                         }
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { g in
-                                    let w = max(1, Double(geo.size.width))
-                                    let h = max(1, Double(geo.size.height))
-                                    if trackpadMode {
-                                        if !dragMoved {
-                                            dragStartNormX = cursorNormX
-                                            dragStartNormY = cursorNormY
-                                        }
-                                        let dx = Double(g.translation.width) / w * 1.35
-                                        let dy = Double(g.translation.height) / h * 1.35
-                                        if abs(g.translation.width) > 4 || abs(g.translation.height) > 4 { dragMoved = true }
-                                        cursorNormX = max(0, min(1, dragStartNormX + dx))
-                                        cursorNormY = max(0, min(1, dragStartNormY + dy))
-                                    } else {
-                                        cursorNormX = max(0, min(1, Double(g.location.x) / w))
-                                        cursorNormY = max(0, min(1, Double(g.location.y) / h))
-                                        if !dragMoved {
-                                            dragMoved = true
-                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
-                                            return
-                                        }
-                                    }
-                                    let now = nowMillisCompat()
-                                    if now - lastMoveSentMs >= 25 {
-                                        lastMoveSentMs = now
-                                        screenClient.sendMouse(eventType: ScreenStreamConst.mouseMove, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
-                                    }
-                                }
-                                .onEnded { _ in
-                                    if trackpadMode {
-                                        if !dragMoved {
-                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
-                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
-                                        }
-                                    } else {
-                                        screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
-                                    }
-                                    dragMoved = false
-                                }
-                        )
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
@@ -1667,8 +1658,371 @@ struct ControlHubSheet: View {
         }
     }
 
+    private func syncCountdownTimer(remainingSec: Int) {
+        if remainingSec <= 0 {
+            countdownTask?.cancel()
+            countdownTask = nil
+            return
+        }
+        guard countdownTask == nil else { return }
+        countdownTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                if var snap = displaySnap, snap.pendingPowerRemainingSec > 0 {
+                    snap.pendingPowerRemainingSec -= 1
+                    if snap.pendingPowerRemainingSec <= 0 {
+                        snap.pendingPowerAction = ""
+                    }
+                    displaySnap = snap
+                    if snap.pendingPowerRemainingSec <= 0 { break }
+                } else {
+                    break
+                }
+            }
+            countdownTask = nil
+        }
+    }
+
     private func nowMillisCompat() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }
+
+// MARK: - Native Remote Desktop Input Views (AppKit on macOS / UIKit on iOS)
+
+#if os(macOS)
+private struct MacRemoteInputOverlay: NSViewRepresentable {
+    let displayIndex: UInt8
+    let hostPlatform: String
+    let onMouse: (UInt8, Double, Double, Int16, Int16) -> Void
+    let onKey: (UInt8, UInt8, UInt16) -> Void
+
+    func makeNSView(context: Context) -> MacRemoteInputNSView {
+        let v = MacRemoteInputNSView()
+        v.hostPlatform = hostPlatform
+        v.onMouse = onMouse
+        v.onKey = onKey
+        return v
+    }
+
+    func updateNSView(_ nsView: MacRemoteInputNSView, context: Context) {
+        nsView.hostPlatform = hostPlatform
+        nsView.onMouse = onMouse
+        nsView.onKey = onKey
+    }
+}
+
+private final class MacRemoteInputNSView: NSView {
+    var hostPlatform: String = "windows"
+    var onMouse: ((UInt8, Double, Double, Int16, Int16) -> Void)?
+    var onKey: ((UInt8, UInt8, UInt16) -> Void)?
+
+    private var tracking: NSTrackingArea?
+    private var lastMoveMs: Int64 = 0
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    private func normPoint(_ event: NSEvent) -> (Double, Double)? {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 4, h > 4 else { return nil }
+        let pt = convert(event.locationInWindow, from: nil)
+        let nx = max(0, min(1, Double(pt.x / w)))
+        let ny = max(0, min(1, Double(pt.y / h)))
+        return (nx, ny)
+    }
+
+    private func sendMoveThrottled(_ event: NSEvent) {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        guard now - lastMoveMs >= 20, let (nx, ny) = normPoint(event) else { return }
+        lastMoveMs = now
+        onMouse?(ScreenStreamConst.mouseMove, nx, ny, 0, 0)
+    }
+
+    override func mouseMoved(with event: NSEvent) { sendMoveThrottled(event) }
+    override func mouseDragged(with event: NSEvent) { sendMoveThrottled(event) }
+    override func rightMouseDragged(with event: NSEvent) { sendMoveThrottled(event) }
+    override func otherMouseDragged(with event: NSEvent) { sendMoveThrottled(event) }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseLeftDown, nx, ny, 0, 0)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseLeftUp, nx, ny, 0, 0)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseRightDown, nx, ny, 0, 0)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseRightUp, nx, ny, 0, 0)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseMiddleDown, nx, ny, 0, 0)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard let (nx, ny) = normPoint(event) else { return }
+        onMouse?(ScreenStreamConst.mouseMiddleUp, nx, ny, 0, 0)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let (nx, ny) = normPoint(event) else { return }
+        let rawY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 10.0 : event.scrollingDeltaY
+        let rawX = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX / 10.0 : event.scrollingDeltaX
+        var dy = Int16(max(-10, min(10, Int(rawY.rounded()))))
+        var dx = Int16(max(-10, min(10, Int(rawX.rounded()))))
+        if dy == 0 && abs(event.scrollingDeltaY) > 0.1 { dy = event.scrollingDeltaY > 0 ? 1 : -1 }
+        if dx == 0 && abs(event.scrollingDeltaX) > 0.1 { dx = event.scrollingDeltaX > 0 ? 1 : -1 }
+        guard dy != 0 || dx != 0 else { return }
+        onMouse?(ScreenStreamConst.mouseWheel, nx, ny, dy, dx)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return false }
+        return dispatchKeyEvent(event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !dispatchKeyEvent(event) {
+            super.keyDown(with: event)
+        }
+    }
+
+    private func dispatchKeyEvent(_ event: NSEvent) -> Bool {
+        guard let canonical = Self.mapMacKeyCodeToCanonical(event.keyCode) else { return false }
+        let f = event.modifierFlags
+        var mods: UInt8 = 0
+        if f.contains(.control) { mods |= ScreenStreamConst.modCtrl }
+        if f.contains(.shift) { mods |= ScreenStreamConst.modShift }
+        if f.contains(.option) { mods |= ScreenStreamConst.modAlt }
+        if f.contains(.command) { mods |= ScreenStreamConst.modMeta }
+
+        // Translate Cmd+C/V/Z/A to cross-OS semantic chords when controlling a Windows host.
+        if hostPlatform.lowercased() == "windows" && f.contains(.command) && !f.contains(.control) && !f.contains(.option) && !f.contains(.shift) {
+            let semantic: UInt16?
+            switch canonical {
+            case 67: semantic = ScreenStreamConst.keyCopy
+            case 86: semantic = ScreenStreamConst.keyPaste
+            case 90: semantic = ScreenStreamConst.keyUndo
+            case 65: semantic = ScreenStreamConst.keySelectAll
+            default: semantic = nil
+            }
+            if let s = semantic {
+                onKey?(ScreenStreamConst.keyTap, 0, s)
+                return true
+            }
+        }
+
+        onKey?(ScreenStreamConst.keyTap, mods, canonical)
+        return true
+    }
+
+    private static func mapMacKeyCodeToCanonical(_ kc: UInt16) -> UInt16? {
+        switch kc {
+        case 53: return ScreenStreamConst.keyEscape
+        case 36, 76: return ScreenStreamConst.keyReturn
+        case 48: return ScreenStreamConst.keyTab
+        case 51: return ScreenStreamConst.keyBackspace
+        case 117: return ScreenStreamConst.keyDelete
+        case 114: return ScreenStreamConst.keyInsert
+        case 49: return ScreenStreamConst.keySpace
+        case 123: return ScreenStreamConst.keyLeft
+        case 124: return ScreenStreamConst.keyRight
+        case 126: return ScreenStreamConst.keyUpKey
+        case 125: return ScreenStreamConst.keyDownKey
+        case 115: return ScreenStreamConst.keyHome
+        case 119: return ScreenStreamConst.keyEnd
+        case 116: return ScreenStreamConst.keyPageUp
+        case 121: return ScreenStreamConst.keyPageDown
+        case 27: return ScreenStreamConst.keyMinus
+        case 24: return ScreenStreamConst.keyEqual
+        case 33: return ScreenStreamConst.keyLeftBracket
+        case 30: return ScreenStreamConst.keyRightBracket
+        case 42: return ScreenStreamConst.keyBackslash
+        case 41: return ScreenStreamConst.keySemicolon
+        case 39: return ScreenStreamConst.keyQuote
+        case 50: return ScreenStreamConst.keyGrave
+        case 43: return ScreenStreamConst.keyComma
+        case 47: return ScreenStreamConst.keyPeriod
+        case 44: return ScreenStreamConst.keySlash
+        case 122: return 30; case 120: return 31; case 99: return 32; case 118: return 33
+        case 96: return 34; case 97: return 35; case 98: return 36; case 100: return 37
+        case 101: return 38; case 109: return 39; case 103: return 40; case 111: return 41
+        case 29: return 48; case 18: return 49; case 19: return 50; case 20: return 51; case 21: return 52
+        case 23: return 53; case 22: return 54; case 26: return 55; case 28: return 56; case 25: return 57
+        case 0: return 65; case 11: return 66; case 8: return 67; case 2: return 68; case 14: return 69
+        case 3: return 70; case 5: return 71; case 4: return 72; case 34: return 73; case 38: return 74
+        case 40: return 75; case 37: return 76; case 46: return 77; case 45: return 78; case 31: return 79
+        case 35: return 80; case 12: return 81; case 15: return 82; case 1: return 83; case 17: return 84
+        case 32: return 85; case 9: return 86; case 13: return 87; case 7: return 88; case 16: return 89; case 6: return 90
+        default: return nil
+        }
+    }
+}
+#else
+private final class ExclusivePanGestureRecognizer: UIPanGestureRecognizer {
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+private struct IOSRemoteTouchOverlay: UIViewRepresentable {
+    let trackpadMode: Bool
+    @Binding var cursorNormX: Double
+    @Binding var cursorNormY: Double
+    let onMouse: (UInt8, Double, Double, Int16, Int16) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isMultipleTouchEnabled = true
+
+        let singlePan = ExclusivePanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSinglePan(_:)))
+        singlePan.minimumNumberOfTouches = 1
+        singlePan.maximumNumberOfTouches = 1
+
+        let scrollPan = ExclusivePanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerScroll(_:)))
+        scrollPan.minimumNumberOfTouches = 2
+        scrollPan.maximumNumberOfTouches = 2
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTouchesRequired = 1
+
+        let twoTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTwoFingerTap(_:)))
+        twoTap.numberOfTouchesRequired = 2
+
+        v.addGestureRecognizer(singlePan)
+        v.addGestureRecognizer(scrollPan)
+        v.addGestureRecognizer(singleTap)
+        v.addGestureRecognizer(twoTap)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: IOSRemoteTouchOverlay
+        private var dragStartX: Double = 0.5
+        private var dragStartY: Double = 0.5
+        private var lastScrollY: CGFloat = 0
+        private var lastMoveMs: Int64 = 0
+
+        init(parent: IOSRemoteTouchOverlay) { self.parent = parent }
+
+        @objc func handleSingleTap(_ g: UITapGestureRecognizer) {
+            guard let v = g.view, v.bounds.width > 4, v.bounds.height > 4 else { return }
+            let nx: Double
+            let ny: Double
+            if parent.trackpadMode {
+                nx = parent.cursorNormX
+                ny = parent.cursorNormY
+            } else {
+                let loc = g.location(in: v)
+                nx = max(0, min(1, Double(loc.x / v.bounds.width)))
+                ny = max(0, min(1, Double(loc.y / v.bounds.height)))
+                parent.cursorNormX = nx
+                parent.cursorNormY = ny
+            }
+            parent.onMouse(ScreenStreamConst.mouseLeftDown, nx, ny, 0, 0)
+            parent.onMouse(ScreenStreamConst.mouseLeftUp, nx, ny, 0, 0)
+        }
+
+        @objc func handleTwoFingerTap(_ g: UITapGestureRecognizer) {
+            let nx = parent.cursorNormX
+            let ny = parent.cursorNormY
+            parent.onMouse(ScreenStreamConst.mouseRightDown, nx, ny, 0, 0)
+            parent.onMouse(ScreenStreamConst.mouseRightUp, nx, ny, 0, 0)
+        }
+
+        @objc func handleSinglePan(_ g: UIPanGestureRecognizer) {
+            guard let v = g.view, v.bounds.width > 4, v.bounds.height > 4 else { return }
+            let w = Double(v.bounds.width)
+            let h = Double(v.bounds.height)
+
+            switch g.state {
+            case .began:
+                // Capture start position ONCE at gesture begin -> linear 1:1 tracking with zero quadratic jump!
+                dragStartX = parent.cursorNormX
+                dragStartY = parent.cursorNormY
+                if !parent.trackpadMode {
+                    let loc = g.location(in: v)
+                    let nx = max(0, min(1, Double(loc.x) / w))
+                    let ny = max(0, min(1, Double(loc.y) / h))
+                    parent.cursorNormX = nx
+                    parent.cursorNormY = ny
+                    parent.onMouse(ScreenStreamConst.mouseLeftDown, nx, ny, 0, 0)
+                }
+            case .changed:
+                let nx: Double
+                let ny: Double
+                if parent.trackpadMode {
+                    let tr = g.translation(in: v)
+                    nx = max(0, min(1, dragStartX + Double(tr.x) / w * 1.4))
+                    ny = max(0, min(1, dragStartY + Double(tr.y) / h * 1.4))
+                } else {
+                    let loc = g.location(in: v)
+                    nx = max(0, min(1, Double(loc.x) / w))
+                    ny = max(0, min(1, Double(loc.y) / h))
+                }
+                parent.cursorNormX = nx
+                parent.cursorNormY = ny
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                if now - lastMoveMs >= 20 {
+                    lastMoveMs = now
+                    parent.onMouse(ScreenStreamConst.mouseMove, nx, ny, 0, 0)
+                }
+            case .ended, .cancelled:
+                if !parent.trackpadMode {
+                    parent.onMouse(ScreenStreamConst.mouseLeftUp, parent.cursorNormX, parent.cursorNormY, 0, 0)
+                }
+            default:
+                break
+            }
+        }
+
+        @objc func handleTwoFingerScroll(_ g: UIPanGestureRecognizer) {
+            guard let v = g.view else { return }
+            let tr = g.translation(in: v)
+            if g.state == .began {
+                lastScrollY = 0
+                return
+            }
+            let dy = tr.y - lastScrollY
+            if abs(dy) >= 18 {
+                let steps = Int16(max(-6, min(6, Int((dy / 18.0).rounded()))))
+                if steps != 0 {
+                    lastScrollY = tr.y
+                    parent.onMouse(ScreenStreamConst.mouseWheel, parent.cursorNormX, parent.cursorNormY, steps, 0)
+                }
+            }
+        }
+    }
+}
+#endif
 
 // MARK: - macOS Menu Bar Quick Control Popover (Click top status bar icon)
 

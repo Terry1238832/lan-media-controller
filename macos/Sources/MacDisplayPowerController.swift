@@ -11,11 +11,15 @@ import Darwin
 final class MacDisplayPowerController {
     private typealias DSGetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias DSSetBrightnessFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias CDGetBrightnessFn = @convention(c) (CGDirectDisplayID) -> Double
+    private typealias CDSetBrightnessFn = @convention(c) (CGDirectDisplayID, Double) -> Void
     private typealias SACLockFn = @convention(c) () -> Void
 
     private let lock = NSLock()
     private var dsGetBrightness: DSGetBrightnessFn?
     private var dsSetBrightness: DSSetBrightnessFn?
+    private var cdGetBrightness: CDGetBrightnessFn?
+    private var cdSetBrightness: CDSetBrightnessFn?
     private var sacLockScreen: SACLockFn?
 
     private var keepAwakeAssertion: IOPMAssertionID = 0
@@ -25,6 +29,7 @@ final class MacDisplayPowerController {
     private var powerTimer: DispatchSourceTimer?
     private var pendingPowerAction = ""
     private var pendingPowerUntilMs: Int64 = 0
+    private var lastPowerError = ""
 
     var allowRemotePower: Bool {
         get { lock.lock(); defer { lock.unlock() }; return allowRemotePowerFlag }
@@ -38,6 +43,14 @@ final class MacDisplayPowerController {
             }
             if let sym = dlsym(handle, "DisplayServicesSetBrightness") {
                 dsSetBrightness = unsafeBitCast(sym, to: DSSetBrightnessFn.self)
+            }
+        }
+        if let handle = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY) {
+            if let sym = dlsym(handle, "CoreDisplay_Display_GetUserBrightness") {
+                cdGetBrightness = unsafeBitCast(sym, to: CDGetBrightnessFn.self)
+            }
+            if let sym = dlsym(handle, "CoreDisplay_Display_SetUserBrightness") {
+                cdSetBrightness = unsafeBitCast(sym, to: CDSetBrightnessFn.self)
             }
         }
         if let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY) {
@@ -182,7 +195,32 @@ final class MacDisplayPowerController {
         let script = toRun == "restart"
             ? "tell application \"System Events\" to restart"
             : "tell application \"System Events\" to shut down"
-        runAsyncTool("/usr/bin/osascript", args: ["-e", script])
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            let errPipe = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if proc.terminationStatus != 0 {
+                    let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let friendly = (msg.contains("-1743") || msg.lowercased().contains("not authorized"))
+                        ? "macOS 拒绝了 System Events 自动化权限：请在系统设置 → 隐私与安全性 → 自动化中允许声屿控制 System Events"
+                        : "执行电源指令失败（\(msg.isEmpty ? "退出码 \(proc.terminationStatus)" : msg)）"
+                    self?.lock.lock()
+                    self?.lastPowerError = friendly
+                    self?.lock.unlock()
+                }
+            } catch {
+                self?.lock.lock()
+                self?.lastPowerError = "无法启动系统电源指令：\(error.localizedDescription)"
+                self?.lock.unlock()
+            }
+        }
     }
 
     private func buildSnapshotLocked() -> DisplayPowerSnapshot {
@@ -198,9 +236,11 @@ final class MacDisplayPowerController {
 
         let displays = enumerateDisplaysLocked()
         let hasBrightness = displays.contains { $0.supportsBrightness }
+        let errNow = lastPowerError
+        if !errNow.isEmpty { lastPowerError = "" }
         return DisplayPowerSnapshot(
-            ok: true,
-            error: "",
+            ok: errNow.isEmpty,
+            error: errNow,
             supported: true,
             allowRemotePower: allowRemotePowerFlag,
             keepAwake: keepAwakeEnabled,
@@ -228,8 +268,16 @@ final class MacDisplayPowerController {
             let isBuiltin = CGDisplayIsBuiltin(id) != 0
             var level: Float = 1.0
             var supports = false
-            if isBuiltin, let getFn = dsGetBrightness, getFn(id, &level) == 0 {
-                supports = true
+            if isBuiltin {
+                if let getFn = dsGetBrightness, getFn(id, &level) == 0 {
+                    supports = true
+                } else if let cdGet = cdGetBrightness {
+                    let v = cdGet(id)
+                    if v.isFinite && v >= 0 && v <= 1 {
+                        level = Float(v)
+                        supports = true
+                    }
+                }
             }
             let name = isBuiltin ? "内置视网膜显示器" : (id == mainId ? "主显示器" : "外接显示器 \(i + 1)")
             out.append(DisplayInfo(
@@ -244,7 +292,6 @@ final class MacDisplayPowerController {
     }
 
     private func setBrightnessLocked(displayIdStr: String, level: Float) -> Bool {
-        guard let setFn = dsSetBrightness else { return false }
         var targetId: CGDirectDisplayID = 0
         if let parsed = CGDirectDisplayID(displayIdStr) {
             targetId = parsed
@@ -259,7 +306,14 @@ final class MacDisplayPowerController {
             }
         }
         guard targetId != 0 else { return false }
-        return setFn(targetId, level) == 0
+        if let setFn = dsSetBrightness, setFn(targetId, level) == 0 {
+            return true
+        }
+        if let cdSet = cdSetBrightness, CGDisplayIsBuiltin(targetId) != 0 {
+            cdSet(targetId, Double(level))
+            return true
+        }
+        return false
     }
 
     private func runAsyncTool(_ path: String, args: [String]) {

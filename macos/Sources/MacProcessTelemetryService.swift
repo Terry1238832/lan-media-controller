@@ -18,6 +18,7 @@ final class MacProcessTelemetryService {
     private var leaseActive = false
 
     private var rev: Int64 = 0
+    private var lastContentSig: UInt64 = 0
     private var lastSampleMs: Int64 = 0
     private var prevCpuTicks: (user: UInt64, sys: UInt64, idle: UInt64, nice: UInt64)?
     private var prevNetBytes: (rx: UInt64, tx: UInt64)?
@@ -174,6 +175,7 @@ final class MacProcessTelemetryService {
 
         if ok && (action == "close" || action == "kill" || action == "launch") {
             Thread.sleep(forTimeInterval: 0.14)
+            lock.lock(); lastContentSig = 0; lock.unlock()
             sampleOnce()
         }
 
@@ -415,8 +417,25 @@ final class MacProcessTelemetryService {
             uptimeSec: Int64(ProcessInfo.processInfo.systemUptime)
         )
         lastSampleMs = now
-        rev += 1
+        let sig = Self.computeListSignature(items)
+        if rev == 0 || sig != lastContentSig {
+            lastContentSig = sig
+            rev += 1
+        }
         lock.unlock()
+    }
+
+    private static func computeListSignature(_ items: [ProcessItem]) -> UInt64 {
+        var h: UInt64 = 14695981039346656037 ^ UInt64(items.count)
+        for p in items {
+            let pidBits = UInt64(UInt32(bitPattern: Int32(p.pid))) << 32
+            let winBit: UInt64 = p.hasWindow ? (1 << 31) : 0
+            let cpuBits = UInt64(min(255, max(0, Int(p.cpuPct.rounded())))) << 20
+            let memBits = UInt64(min(0xFFFFF, max(0, Int(p.memMb / 8.0))))
+            h ^= (pidBits | winBit | cpuBits | memBits)
+            h = h &* 1099511628211
+        }
+        return h
     }
 
     private func readProcessName(pid: Int32) -> String {

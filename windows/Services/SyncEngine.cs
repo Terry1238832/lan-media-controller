@@ -461,16 +461,17 @@ public sealed class SyncEngine : IDisposable
         }
         bool hasLeases = _leases.HasAnyLease();
 
-        // Adaptive backoff: 1.5s when active/playing/leased; 3s when idle peers exist; silent backoff when alone.
+        // Adaptive backoff: 1.5s when playing/leased; 3s when idle peers exist; silent when alone.
         if (hasPeers && (hasMediaPlaying || hasLeases || _tickCount % 2 == 0))
             _ = SyncAllKnownPeersAsync();
 
-        int announceStride = (hasPeers || hasLeases) ? 4 : 8; // 6s active, 12s deep idle
+        int announceStride = (hasPeers || hasLeases) ? 4 : 10; // 6s active, 15s deep idle
         if (_tickCount % announceStride == 0)
             SendUdpAnnouncement(announce: false);
 
-        int sweepStride = hasPeers ? 20 : 30; // 30s with peers, 45s deep idle
-        if (_tickCount % sweepStride == 0)
+        // Never spam 254-IP /24 HTTP scans continuously when peers are already connected via UDP/HTTP;
+        // only fall back to a subnet sweep once every ~3 minutes if zero peers are found.
+        if (!hasPeers && _tickCount % 120 == 0)
             _ = ScanNearbyDevicesAsync();
     }
 
@@ -883,13 +884,25 @@ public sealed class SyncEngine : IDisposable
         {
             if (route == "/api/lmc/v2/lease")
             {
-                var req = string.IsNullOrWhiteSpace(body)
-                    ? new LeaseRequest()
-                    : (JsonSerializer.Deserialize<LeaseRequest>(body, ProtocolJson.Options) ?? new LeaseRequest());
-                var resp = method == "DELETE"
-                    ? _leases.Release(req.ClientId)
-                    : _leases.Renew(req.ClientId, req.Topics ?? new List<string>(), req.TtlMs);
-                return (200, JsonSerializer.Serialize(resp, ProtocolJson.Options));
+                if (method == "DELETE")
+                {
+                    var qp = ParseQueryString(path);
+                    var cid = qp.GetValueOrDefault("clientId", "");
+                    if (string.IsNullOrWhiteSpace(cid) && !string.IsNullOrWhiteSpace(body))
+                    {
+                        var req = JsonSerializer.Deserialize<LeaseRequest>(body, ProtocolJson.Options);
+                        cid = req?.ClientId ?? "";
+                    }
+                    return (200, JsonSerializer.Serialize(_leases.Release(cid), ProtocolJson.Options));
+                }
+                else
+                {
+                    var req = string.IsNullOrWhiteSpace(body)
+                        ? new LeaseRequest()
+                        : (JsonSerializer.Deserialize<LeaseRequest>(body, ProtocolJson.Options) ?? new LeaseRequest());
+                    var resp = _leases.Renew(req.ClientId, req.Topics ?? new List<string>(), req.TtlMs);
+                    return (200, JsonSerializer.Serialize(resp, ProtocolJson.Options));
+                }
             }
             if (route == "/api/lmc/v2/audio" && method == "GET")
             {
@@ -1018,7 +1031,7 @@ public sealed class SyncEngine : IDisposable
             return;
         }
         if (TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
-            await SendV2JsonAsync<LeaseResponse>(HttpMethod.Delete, ip, port, "/api/lmc/v2/lease", new LeaseRequest { ClientId = DeviceId });
+            await SendV2JsonAsync<LeaseResponse>(HttpMethod.Delete, ip, port, $"/api/lmc/v2/lease?clientId={Uri.EscapeDataString(DeviceId)}");
     }
 
     public async Task<AudioSnapshot> GetAudioSnapshotAsync(string targetDeviceId)

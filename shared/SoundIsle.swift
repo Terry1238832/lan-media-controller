@@ -235,7 +235,7 @@ struct SoundIsle: View {
             }
             .shadow(color: .night.opacity(0.55), radius: 6)
             .accessibilityLabel("聚合中控台")
-            .help("打开聚合中控台：音量混音、屏幕亮度与电源控制")
+            .help("打开聚合中控台：音频混音、任务管理、屏幕电源、远程桌面与效率工具")
             .padding(.trailing, 4)
             #if os(iOS)
             // Keep the trigger in the scene. A lifted menu preview can leave a
@@ -494,6 +494,10 @@ private struct IsleSettings: View {
     @State private var name = ""
     @State private var address = ""
     @State private var status = ""
+    #if os(macOS)
+    @State private var screenPermGranted = MacScreenStreamHost.hasScreenRecordingPermission()
+    @State private var axPermGranted = MacScreenStreamHost.hasAccessibilityPermission()
+    #endif
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -518,12 +522,15 @@ private struct IsleSettings: View {
                     Toggle("允许局域网设备远程观看屏幕与键鼠操控", isOn: Binding(get: { engine.allowRemoteScreen }, set: { engine.setAllowRemoteScreen($0) }))
                     Toggle("后台自动同步局域网剪贴板（防回环）", isOn: Binding(get: { engine.autoClipboardSync }, set: { engine.setAutoClipboardSync($0) }))
                     HStack(spacing: 8) {
-                        Button(MacScreenStreamHost.hasScreenRecordingPermission() ? "屏幕录制 · 已授权" : "去授权屏幕录制") {
+                        Button(screenPermGranted ? "屏幕录制 · 已授权" : "去授权屏幕录制") {
                             MacScreenStreamHost.requestScreenRecordingPermission()
                             MacScreenStreamHost.openPrivacySettings(pane: "screen")
+                            screenPermGranted = MacScreenStreamHost.hasScreenRecordingPermission()
                         }
-                        Button(MacScreenStreamHost.hasAccessibilityPermission() ? "辅助功能 · 已授权" : "去授权键鼠控制") {
+                        Button(axPermGranted ? "辅助功能 · 已授权" : "去授权键鼠控制") {
+                            MacScreenStreamHost.requestAccessibilityPermission()
                             MacScreenStreamHost.openPrivacySettings(pane: "accessibility")
+                            axPermGranted = MacScreenStreamHost.hasAccessibilityPermission()
                         }
                     }
                     #endif
@@ -557,7 +564,19 @@ private struct IsleSettings: View {
         #if os(macOS)
         .frame(width: 465, height: 510)
         #endif
-        .onAppear { name = engine.deviceName }
+        .onAppear {
+            name = engine.deviceName
+            #if os(macOS)
+            screenPermGranted = MacScreenStreamHost.hasScreenRecordingPermission()
+            axPermGranted = MacScreenStreamHost.hasAccessibilityPermission()
+            #endif
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            screenPermGranted = MacScreenStreamHost.hasScreenRecordingPermission()
+            axPermGranted = MacScreenStreamHost.hasAccessibilityPermission()
+        }
+        #endif
         .background(Color.night)
     }
 }

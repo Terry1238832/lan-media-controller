@@ -43,12 +43,14 @@
             <Setter Property="Height" Value="40"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="Background" Value="#111929"/>
             <Setter Property="BorderBrush" Value="#3D4963"/>
+            <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Foreground" Value="#FAF8FF"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border Background="#111929" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
                             <ScrollViewer x:Name="PART_ContentHost"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -127,7 +129,7 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right"
                         WindowChrome.IsHitTestVisibleInChrome="True">
-                <Button x:Name="HubBtn" ToolTip="打开聚合中控台：音量混音、屏幕与电源 (Ctrl+K)" Click="OpenControlHub" Padding="10,8" Margin="0,0,4,0" AutomationProperties.Name="聚合中控台">
+                <Button x:Name="HubBtn" ToolTip="打开聚合中控台：音频混音、任务管理、屏幕电源、远程桌面与效率工具 (Ctrl+K)" Click="OpenControlHub" Padding="10,8" Margin="0,0,4,0" AutomationProperties.Name="聚合中控台">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="&#xE9E9;" FontSize="15" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="#FFB46D"/>
                         <TextBlock x:Name="HubLabel" Text="中控台" Margin="7,0,0,0" VerticalAlignment="Center"/>
@@ -167,6 +169,30 @@
                         <TextBlock x:Name="PanelTitle" Text="设备设置" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
                     </DockPanel>
                     <ScrollViewer x:Name="PanelScroll" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer.Resources>
+                            <Style TargetType="ScrollBar">
+                                <Setter Property="Width" Value="7"/>
+                                <Setter Property="MinWidth" Value="7"/>
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ScrollBar">
+                                            <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                                <Track.Thumb>
+                                                    <Thumb Cursor="Hand">
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border Background="#527B96BA" CornerRadius="3" Margin="2,2,0,2"/>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                            </Track>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ScrollViewer.Resources>
                         <StackPanel>
                             <StackPanel x:Name="Preferences">
                         <TextBlock Text="本机名称" FontWeight="SemiBold"/>

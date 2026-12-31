@@ -547,6 +547,36 @@ public sealed class WindowsToolsService : IDisposable
         return "";
     }
 
+    private bool WriteClipboardWithOwnerHwnd(Func<bool> applyUnderLock)
+    {
+        // Win32 contract: EmptyClipboard() requires a non-NULL owner HWND on OpenClipboard(),
+        // otherwise SetClipboardData() can fail or break clipboard listeners.
+        IntPtr ownerHwnd = _clipboardHwnd?.Handle ?? IntPtr.Zero;
+        IntPtr tempHwnd = IntPtr.Zero;
+        if (ownerHwnd == IntPtr.Zero)
+        {
+            tempHwnd = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            ownerHwnd = tempHwnd;
+        }
+        try
+        {
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                if (OpenClipboard(ownerHwnd))
+                {
+                    try { return applyUnderLock(); }
+                    finally { CloseClipboard(); }
+                }
+                Thread.Sleep(20);
+            }
+            return false;
+        }
+        finally
+        {
+            if (tempHwnd != IntPtr.Zero) DestroyWindow(tempHwnd);
+        }
+    }
+
     public bool WriteClipboardText(string text)
     {
         if (_clipboardWriterOverride != null)
@@ -555,37 +585,49 @@ public sealed class WindowsToolsService : IDisposable
             return true;
         }
         var payload = text ?? "";
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            if (OpenClipboard(IntPtr.Zero))
-            {
-                try
-                {
-                    EmptyClipboard();
-                    var bytes = Encoding.Unicode.GetBytes(payload + "\0");
-                    IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes.Length);
-                    if (hGlobal == IntPtr.Zero) return false;
-                    IntPtr dst = GlobalLock(hGlobal);
-                    if (dst == IntPtr.Zero)
-                    {
-                        GlobalFree(hGlobal);
-                        return false;
-                    }
-                    try { Marshal.Copy(bytes, 0, dst, bytes.Length); }
-                    finally { GlobalUnlock(hGlobal); }
 
-                    if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero)
+        // Prefer WPF STA Dispatcher when UI app is running for 100% reliable clipboard ownership & history integration.
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.HasShutdownStarted)
+        {
+            try
+            {
+                bool staOk = false;
+                dispatcher.Invoke(() =>
+                {
+                    for (int i = 0; i < 3; i++)
                     {
-                        GlobalFree(hGlobal);
-                        return false;
+                        try { System.Windows.Clipboard.SetText(payload); staOk = true; break; }
+                        catch { Thread.Sleep(20); }
                     }
-                    return true;
-                }
-                finally { CloseClipboard(); }
+                });
+                if (staOk) return true;
             }
-            Thread.Sleep(15);
+            catch { }
         }
-        return false;
+
+        return WriteClipboardWithOwnerHwnd(() =>
+        {
+            EmptyClipboard();
+            var bytes = Encoding.Unicode.GetBytes(payload + "\0");
+            IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes.Length);
+            if (hGlobal == IntPtr.Zero) return false;
+            IntPtr dst = GlobalLock(hGlobal);
+            if (dst == IntPtr.Zero)
+            {
+                GlobalFree(hGlobal);
+                return false;
+            }
+            try { Marshal.Copy(bytes, 0, dst, bytes.Length); }
+            finally { GlobalUnlock(hGlobal); }
+
+            if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero)
+            {
+                GlobalFree(hGlobal);
+                return false;
+            }
+            return true;
+        });
     }
 
     private void ClearClipboard()
@@ -595,11 +637,17 @@ public sealed class WindowsToolsService : IDisposable
             _clipboardWriterOverride("");
             return;
         }
-        if (OpenClipboard(IntPtr.Zero))
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.HasShutdownStarted)
         {
-            try { EmptyClipboard(); }
-            finally { CloseClipboard(); }
+            try { dispatcher.Invoke(() => System.Windows.Clipboard.Clear()); return; }
+            catch { }
         }
+        WriteClipboardWithOwnerHwnd(() =>
+        {
+            EmptyClipboard();
+            return true;
+        });
     }
 
     private static void SendWinD()
@@ -707,4 +755,12 @@ public sealed class WindowsToolsService : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowExW(
+        uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+        int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyWindow(IntPtr hWnd);
 }

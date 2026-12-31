@@ -63,6 +63,25 @@ jobs:
           chmod +x build/macos/LanMediaController
           file build/macos/LanMediaController
 
+      - name: Run native macOS unit & loopback regression checks
+        run: |
+          set -euo pipefail
+          SDK_PATH=$(xcrun --show-sdk-path)
+          mkdir -p build/mac-checks
+          swiftc -O -swift-version 5 \
+            -sdk "$SDK_PATH" -target "$(uname -m)-apple-macos13.0" \
+            -framework AppKit -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ApplicationServices \
+            tests/MacChecks/main.swift \
+            macos/Sources/Models.swift \
+            shared/ControlProtocol.swift \
+            macos/Sources/MacAudioController.swift \
+            macos/Sources/MacDisplayPowerController.swift \
+            macos/Sources/MacProcessTelemetryService.swift \
+            macos/Sources/MacToolsService.swift \
+            macos/Sources/MacScreenStreamHost.swift \
+            -o build/mac-checks/MacChecks
+          ./build/mac-checks/MacChecks
+
       - name: Sign app bundle and verify macOS disk image
         run: |
           set -euo pipefail
@@ -100,20 +119,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
+            dist/LanMediaController-v5.0.0-rc.2-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v5.0.0-rc.1-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v5.0.0-rc.2-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
+          ls -lh dist/LanMediaController-v5.0.0-rc.2-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
+          path: dist/LanMediaController-v5.0.0-rc.2-macOS.dmg
 
       - name: Render native macOS preview
         if: inputs.previews
@@ -168,7 +187,7 @@ jobs:
           for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
             test -s "Payload/LanMediaController.app/$f"
           done
-          zip -qry dist/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa Payload
+          zip -qry dist/LanMediaController-v5.0.0-rc.2-iOS-Unsigned.ipa Payload
           unzip -tq dist/*.ipa
 
       - uses: actions/upload-artifact@v4
@@ -223,14 +242,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-rc.2-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v5.0.0-rc.2-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe
+          path: dist/LanMediaController-v5.0.0-rc.2-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -250,12 +269,17 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Run Android JVM protocol & stream regression tests
+        run: |
+          set -euo pipefail
+          gradle -p android testDebugUnitTest --no-daemon
+
       - name: Build Android (sign separately with the private release key)
         run: |
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon
           mkdir -p dist
-          apk=dist/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk
+          apk=dist/LanMediaController-v5.0.0-rc.2-Android-Unsigned.apk
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
@@ -292,7 +316,7 @@ jobs:
           path: checks/
 
   publish-release:
-    name: Publish GitHub Pre-release v5.0.0-rc.1
+    name: Publish GitHub Pre-release v5.0.0-rc.2
     needs: [build-macos, build-ios, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -302,51 +326,53 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v5.0.0-rc.1
+      - name: Create or update Pre-release v5.0.0-rc.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v5.0.0-rc.1"
+          TAG="v5.0.0-rc.2"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 声屿 Sound Isle v5.0.0-rc.1（完整版候选：六大模块全端收官 · 实时远程桌面与键鼠操控）
+          ## 声屿 Sound Isle v5.0.0-rc.2（四端深度审计大返工 · 全栈回归测试通过）
 
-          至此，**Sound Isle 5.0 跨端超低占用聚合中控台** 四阶段全部模块已完整落地并在 Windows / macOS / iOS / Android 四端统一发布：
+          针对 `rc.1` 全面逐行代码复查暴露出的 10 大类问题完成彻底返工，并在 Windows / macOS / Android 三端流水线均补齐真实回归测试（含真 TCP 回环、静止保活、输入唤醒、跨端协议与防闪屏验证）：
 
-          ### Phase 4 新增：按需实时远程桌面与键鼠操控（TCP `53319`）
-          - **12 字节紧凑二进制流协议（`TCP_NODELAY`）**：支持 `HELLO_CONFIG`、`VIDEO_FRAME`、`INPUT_MOUSE`、`INPUT_KEY`、`INPUT_TEXT`、`KEEPALIVE_ACK`、`RECONFIG` 与 `HOST_STATUS`，严格校验私网来源、客户端校验头及本机「允许远程控屏」总开关；
-          - **极致节能与 3.5 秒 ACK 熔断**：未连接时零采集缓冲、零编码线程；Windows 采用脏区哈希自适应退避（静止桌面自动降至 0 fps 发送、0 KB/s 带宽），macOS 采用 `ScreenCaptureKit` 仅变更帧回调 + Metal `CIContext` 硬件编码；客户端切离标签、关闭窗口或断网 3.5 秒未回传 ACK 即刻强制销毁采集管线；
-          - **精准多屏与跨端键鼠/中文注入**：Windows `SendInput` 映射虚拟桌面全坐标系，macOS `CGEvent` 精确映射 `CGDisplayBounds`；内置语义快捷键自动适配（如「复制 / 粘贴 / 切窗口」自动翻译为 Windows `Ctrl` 与 macOS `Cmd`），并完整支持中文与 Emoji Unicode 注入；
-          - **四端控屏交互体验**：支持多屏实时切换、`流畅 960p` / `均衡 1280p` / `清晰 1600p` 实时换档；手机端提供**触控板模式**（滑动移指针不遮挡、轻点左键）与**直触模式**双切换、独立鼠标辅助栏（单击/双击/右键/上下滚轮）、快捷按键条与中文输入框；macOS 设置内置一键直达「屏幕录制」与「辅助功能」权限引导。
-
-          ### 全版本 5.0 核心能力总览
-          1. **多音源媒体控台 & 声屿 4.0 全景海岸**（打开中控台自动挂起海岸渲染）
-          2. **桌面快捷浮窗**：macOS 顶部菜单栏左键 `NSPopover` 小窗 / Windows 右下角托盘左键快捷小窗
-          3. **音频中控与分应用混音**：主音量、静音、输出设备切换与独立应用音量滑块
-          4. **按需增量任务管理器**：零子进程原生监控（CPU/RAM/网络/磁盘）、免失焦搜索、二次确认强杀与白名单应用启动
-          5. **屏幕亮度与安全电源**：内置/DDC 亮度、息屏唤醒、进程级防休眠、锁屏与 5 秒可撤回关机/重启
-          6. **跨端效率工具**：SHA-256 防回环剪贴板同步、64KB 零内存暴涨流式传文件、安全推网址与白名单快捷指令
-          7. **实时远程桌面与键鼠操控**：按需 TCP `53319` 二进制流 + 静止 0 fps 节能 + 3.5s ACK 熔断
+          ### 核心修复一览
+          1. **远程桌面四端真机可用性彻底修复**：
+             - **Android**：移除导致画面静止 6 秒必断线的 `soTimeout=6000`；主机静止期间每 2 秒发 12 字节保活帧并显示节能状态；修复弹窗关闭永久泄露 3 个线程池；修正 `FIT_CENTER` 黑边导致直触坐标偏移并增加触控板可视指针；拦截 iOS 手机作为被控端。
+             - **macOS 客户端**：补齐原生 AppKit `MacRemoteInputOverlay`，完整支持鼠标悬停移动、左右中键拖拽、滚轮与物理键盘（控 Windows 时自动将 `Cmd+C/V/Z/A` 译为语义快捷键）。
+             - **iOS 触控板**：改用原生 UIKit `IOSRemoteTouchOverlay` + 独占手势，彻底消除前 4pt 拖动光标二次方瞬移及与外层 `ScrollView` 抢滑动，新增双指轻点右键与双指滑动滚轮。
+             - **macOS 被控端**：补齐鼠标按键按下态以正确发送 `.leftMouseDragged` 拖动窗口、滚轮附带坐标、超过 20 字符中文/Emoji 按 UTF-16 代理对安全分块注入、3.5 秒握手超时。
+             - **Windows 被控/控制端**：`SemaphoreSlim` 实现输入 <1ms 立即打断静止休眠；独占端口绑定防端口抢占；补齐光标热点对齐与分层窗 `CAPTUREBLT`；修复双击变三击、拖出边界卡死左键、按 `Esc` 误关整个中控台、补全标点与小键盘键码及方向键扩展键标记。
+          2. **Windows / Android 中控台无闪屏与输入框修复**：
+             - 修复 Windows 4 个输入框被全局不透明背景模板盖死占位提示的问题；
+             - 音频、屏幕电源、倒计时、任务管理与远程桌面全部升级为结构签名比对 + 原地数值更新，彻底消除 2.5s/1s 轮询反复拆建控件闪烁；
+             - 统一所有滚动条为细圆角暗色样式，修复窄窗口任务管理筛选栏裁切与托盘浮窗 `async void` 隐患。
+          3. **后台极低占用与跨端协议一致性**：
+             - 移除四端后台每 24～45 秒狂扫 254 个局域网 IP 的定时扫描，仅保留低频 UDP 组播与零设备兜底扫网；
+             - 补齐 iOS `/api/lmc/v2/*` 标准响应，选中 iPhone 不再渲染假关机/假混音按钮；
+             - 四端退租统一改为无请求体 `DELETE /api/lmc/v2/lease?clientId=...`，修复 Android `HttpURLConnection` 退租必抛异常；
+             - 修复 Windows/macOS 进程 `sinceRev` 无条件自增、Windows 合规 HWND 剪贴板写入、macOS `Info.plist` 缺少 `NSAppleEventsUsageDescription`、`MacToolsService` 持锁调主线程死锁隐患及辅助功能授权引导登记。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-rc.1 (声屿 5.0 聚合中控全功能候选版)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-rc.2 (声屿 5.0 全端返工稳定候选版)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-rc.1-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-rc.2-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-rc.2-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-rc.2-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-rc.2-Android-Unsigned.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-rc.1-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-rc.2-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-rc.2-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-rc.2-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-rc.2-Android-Unsigned.apk \
               --repo "${{ github.repository }}" \
-              --title "v5.0.0-rc.1 (声屿 5.0 聚合中控全功能候选版)" \
+              --title "v5.0.0-rc.2 (声屿 5.0 全端返工稳定候选版)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

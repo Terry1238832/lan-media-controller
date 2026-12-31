@@ -74,16 +74,18 @@ final class MacToolsService {
     }
 
     func setAutoClipboardSync(_ enabled: Bool) {
-        lock.lock()
-        if _autoClipboardSync == enabled {
-            lock.unlock()
-            return
-        }
-        _autoClipboardSync = enabled
         if enabled {
+            // Read NSPasteboard on main thread BEFORE acquiring lock to prevent main-thread lock inversion deadlocks.
             let (cnt, text) = readClipboardState()
+            let initialHash = Self.computeSha256(text)
+            lock.lock()
+            if _autoClipboardSync {
+                lock.unlock()
+                return
+            }
+            _autoClipboardSync = true
             lastChangeCount = cnt
-            lastBroadcastHash = Self.computeSha256(text)
+            lastBroadcastHash = initialHash
             timer?.cancel()
             let t = DispatchSource.makeTimerSource(queue: watchQueue)
             t.schedule(deadline: .now() + .milliseconds(1500), repeating: .milliseconds(1500), leeway: .milliseconds(250))
@@ -94,6 +96,12 @@ final class MacToolsService {
             lock.unlock()
             t.resume()
         } else {
+            lock.lock()
+            if !_autoClipboardSync {
+                lock.unlock()
+                return
+            }
+            _autoClipboardSync = false
             timer?.cancel()
             timer = nil
             lock.unlock()

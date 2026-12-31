@@ -140,9 +140,19 @@ object SyncEngine {
                 if (tickCount % 12 == 0) refreshNetworkInfo()
                 AndroidMediaController.refreshState()
                 pruneStalePeers()
-                syncAllKnownPeers()
-                if (tickCount % 3 == 0) sendUdpAnnouncement(announce = false)
-                if (tickCount % 16 == 0) scanNearbyDevices()
+
+                val peers = synchronized(lock) { nearbyPeers.values.toList() }
+                val hasPeers = peers.isNotEmpty()
+                val playing = localPlayer.isPlaying || peers.any { it.player.isPlaying || it.sources.any { s -> s.isPlaying } }
+
+                // Adaptive backoff on mobile battery: 1.5s when playing, 4.5s when idle with peers.
+                if (hasPeers && (playing || tickCount % 3 == 0)) {
+                    syncAllKnownPeers()
+                }
+                val announceStride = if (playing || hasPeers) 4 else 10 // 6s active, 15s idle
+                if (tickCount % announceStride == 0) sendUdpAnnouncement(announce = false)
+                // Only fallback /24 sweep once every ~3 min if zero peers exist.
+                if (!hasPeers && tickCount % 120 == 0) scanNearbyDevices()
             } catch (_: Exception) {}
         }, 1500, 1500, TimeUnit.MILLISECONDS)
     }
@@ -467,15 +477,14 @@ object SyncEngine {
                     val client = srv.accept()
                     ioExecutor.execute {
                         try {
-                            client.soTimeout = 2000
+                            client.soTimeout = 2500
                             val inp = client.getInputStream()
-                            val buf = ByteArray(32768)
-                            val read = inp.read(buf)
+                            val rawBytes = readHttpRequestBytes(inp)
                             var callerId: String? = null
                             var statusCode = 200
                             var customBody: String? = null
-                            if (read > 0) {
-                                val raw = String(buf, 0, read, Charsets.UTF_8)
+                            if (rawBytes.isNotEmpty()) {
+                                val raw = String(rawBytes, Charsets.UTF_8)
                                 val sep = raw.indexOf("\r\n\r\n")
                                 val headerPart = if (sep >= 0) raw.substring(0, sep) else raw
                                 val headerLines = headerPart.lines()
@@ -529,6 +538,42 @@ object SyncEngine {
                 } catch (_: Exception) {}
             }
         }
+    }
+
+    private fun readHttpRequestBytes(inp: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var headerEnd = -1
+        var contentLength = 0
+        val maxBytes = 65536
+        while (out.size() < maxBytes) {
+            val n = inp.read(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            val arr = out.toByteArray()
+            if (headerEnd < 0) {
+                for (i in 0..(arr.size - 4)) {
+                    if (arr[i] == 13.toByte() && arr[i + 1] == 10.toByte() && arr[i + 2] == 13.toByte() && arr[i + 3] == 10.toByte()) {
+                        headerEnd = i + 4
+                        val hdrText = String(arr, 0, i, Charsets.UTF_8)
+                        for (line in hdrText.lines().drop(1)) {
+                            val idx = line.indexOf(':')
+                            if (idx > 0 && line.substring(0, idx).trim().equals("Content-Length", ignoreCase = true)) {
+                                contentLength = line.substring(idx + 1).trim().toIntOrNull()?.coerceIn(0, maxBytes) ?: 0
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+            if (headerEnd >= 0 && arr.size >= headerEnd + contentLength) break
+        }
+        return out.toByteArray()
+    }
+
+    internal fun buildReleaseLeasePath(cid: String): String {
+        val enc = java.net.URLEncoder.encode(cid, "UTF-8")
+        return "/api/lmc/v2/lease?clientId=$enc"
     }
 
     private fun isPrivateLanAddress(rawIp: String): Boolean {
@@ -663,8 +708,8 @@ object SyncEngine {
         if (targetDeviceId == deviceId) return
         val (ip, port) = resolvePeerEndpoint(targetDeviceId) ?: return
         ioExecutor.execute {
-            val payload = JSONObject().put("clientId", deviceId).toString()
-            sendV2Http("DELETE", ip, port, "/api/lmc/v2/lease", payload)
+            // Android HttpURLConnection rejects DELETE with request body (ProtocolException); pass clientId via query string.
+            sendV2Http("DELETE", ip, port, buildReleaseLeasePath(deviceId), bodyJson = null)
         }
     }
 

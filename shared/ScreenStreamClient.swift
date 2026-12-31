@@ -25,6 +25,7 @@ final class ScreenStreamClient: ObservableObject {
     private let ioQueue = DispatchQueue(label: "com.local.lanmediacontroller.screen-client", qos: .userInteractive)
     private var conn: NWConnection?
     private var keepAliveTimer: DispatchSourceTimer?
+    private var connectTimeoutTimer: DispatchSourceTimer?
     private var lastReceivedSeq: UInt32 = 0
     private var outSeq: UInt32 = 1
     private var activeToken = UUID()
@@ -58,11 +59,25 @@ final class ScreenStreamClient: ObservableObject {
         let c = NWConnection(host: NWEndpoint.Host(ip), port: port, using: params)
         self.conn = c
 
+        // Guard against hung TCP SYN when peer IP is unreachable or firewalled.
+        let timeout = DispatchSource.makeTimerSource(queue: ioQueue)
+        timeout.schedule(deadline: .now() + .seconds(4))
+        timeout.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeToken == token, self.connecting else { return }
+                self.handleDrop(token: token, reason: "连接远程桌面超时（请检查目标电脑防火墙是否放行 TCP \(port.rawValue) 端口）")
+            }
+        }
+        connectTimeoutTimer = timeout
+        timeout.resume()
+
         c.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self, self.activeToken == token else { return }
                 switch state {
                 case .ready:
+                    self.connectTimeoutTimer?.cancel()
+                    self.connectTimeoutTimer = nil
                     self.connecting = false
                     self.connected = true
                     var hello = config
@@ -72,6 +87,10 @@ final class ScreenStreamClient: ObservableObject {
                     }
                     self.startKeepAlive(token: token)
                     self.readNextFrame(conn: c, token: token)
+                case .waiting(let err):
+                    if case .posix(let code) = err, code == .ECONNREFUSED {
+                        self.handleDrop(token: token, reason: "目标电脑拒绝连接 TCP \(port.rawValue)（请确认目标电脑已更新至声屿 5.0）")
+                    }
                 case .failed(let err):
                     self.handleDrop(token: token, reason: "连接失败：\(err.localizedDescription)")
                 case .cancelled:
@@ -86,6 +105,8 @@ final class ScreenStreamClient: ObservableObject {
 
     func disconnect(clearError: Bool = false) {
         activeToken = UUID()
+        connectTimeoutTimer?.cancel()
+        connectTimeoutTimer = nil
         keepAliveTimer?.cancel()
         keepAliveTimer = nil
         conn?.cancel()
@@ -214,6 +235,10 @@ final class ScreenStreamClient: ObservableObject {
                 if !st.ok {
                     handleDrop(token: token, reason: st.error.isEmpty ? "目标电脑拒绝了远程桌面连接" : st.error)
                 }
+            }
+        } else if type == ScreenStreamConst.typeKeepAliveAck {
+            if frameWidth > 0 && frameHeight > 0 {
+                statsText = "0 fps（画面静止节能中）· \(frameWidth)×\(frameHeight)"
             }
         } else if type == ScreenStreamConst.typeVideoFrame, let img = image {
             lastReceivedSeq = seq

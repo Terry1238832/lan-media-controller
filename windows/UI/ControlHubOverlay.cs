@@ -308,10 +308,35 @@ public sealed class ControlHubOverlay : UserControl
     private Grid? _procMetricsGrid;
     private TextBox? _procSearchBox;
     private TextBlock? _procSearchPlaceholder;
-    private StackPanel? _procFilterRow;
+    private WrapPanel? _procFilterRow;
     private Border? _procLaunchCard;
     private StackPanel? _procListPanel;
     private TextBlock? _procListSummary;
+    private string _renderedProcFilterKey = "";
+    private string _renderedLaunchKey = "";
+    private long _renderedProcRev = -1;
+    private string _renderedProcQueryKey = "";
+
+    // In-place Audio & Display update bindings (zero destructive DOM clears on steady 2.5s/1s polls)
+    private string _audioStructureKey = "";
+    private Slider? _audioMasterSlider;
+    private TextBlock? _audioMasterPct;
+    private readonly Dictionary<string, (Slider slider, TextBlock pct)> _audioSessionBindings = new(StringComparer.OrdinalIgnoreCase);
+
+    private string _displayStructureKey = "";
+    private TextBlock? _displayCountdownText;
+    private readonly Dictionary<string, (Slider slider, TextBlock pct)> _displayBrightnessBindings = new(StringComparer.OrdinalIgnoreCase);
+
+    internal int AudioRebuildCount { get; private set; }
+    internal int DisplayRebuildCount { get; private set; }
+    internal int ScreenToolbarRebuildCount { get; private set; }
+    internal TextBox? SearchInputBox => _procSearchBox;
+    internal TextBox? ToolsClipInputBox => _toolsClipInput;
+    internal TextBox? ToolsUrlInputBox => _toolsUrlInput;
+    internal TextBox? ScreenTextInputBox => _screenTextInput;
+    internal bool ForceRemoteCaptureForTest { get; set; }
+    internal bool IsCapturingRemoteInput =>
+        _isOpen && _activeTab == "screen" && (ForceRemoteCaptureForTest || (_screenClient.IsConnected && _screenCanvasFrame?.IsKeyboardFocusWithin == true));
 
     // Persistent Tools containers so typing a URL or clipboard note never loses focus
     private StackPanel? _toolsRoot;
@@ -329,8 +354,8 @@ public sealed class ControlHubOverlay : UserControl
     private readonly ScreenStreamClient _screenClient = new();
     private StackPanel? _screenRoot;
     private Border? _screenStatusBanner;
-    private StackPanel? _screenControlRow;
-    private StackPanel? _screenDisplayRow;
+    private WrapPanel? _screenControlRow;
+    private WrapPanel? _screenDisplayRow;
     private TextBlock? _screenStatsLabel;
     private Border? _screenCanvasFrame;
     private WpfImage? _screenImage;
@@ -340,10 +365,14 @@ public sealed class ControlHubOverlay : UserControl
     private int _screenPresetIdx = 1; // 0=流畅(960/15/62), 1=均衡(1280/24/72), 2=清晰(1600/30/80)
     private long _lastMouseMoveSentMs;
     private string _screenLastError = "";
+    private MouseButton? _pressedCanvasButton;
+    private double _lastCanvasNormX = 0.5;
+    private double _lastCanvasNormY = 0.5;
 
     private string _lastSliderKey = "";
     private long _lastSliderSentMs;
     private long _sliderLockUntilMs;
+    private bool _suppressSliderEvents;
 
     public ControlHubOverlay(SyncEngine engine, Action onClose, Action<string> onToast)
     {
@@ -372,9 +401,17 @@ public sealed class ControlHubOverlay : UserControl
         if (!string.IsNullOrWhiteSpace(tab)) _activeTab = tab;
 
         _confirmOverlay.Visibility = Visibility.Collapsed;
+        ResetTabCaches();
         RebuildDeviceBar();
         RebuildTabs();
-        RenderLoadingState();
+        if (_activeTab == "screen")
+        {
+            RenderScreenTab();
+        }
+        else
+        {
+            RenderLoadingState();
+        }
 
         _leaseRefreshTimer.Start();
         await RefreshActiveTabAsync(renewLease: true);
@@ -390,15 +427,31 @@ public sealed class ControlHubOverlay : UserControl
         _lastProcessRev = 0;
         _processSnap = null;
         _toolsSnap = null;
-        _procRoot = null;
-        _toolsRoot = null;
-        _screenRoot = null;
+        ResetTabCaches();
         _screenClient.Disconnect(silent: true);
         _confirmOverlay.Visibility = Visibility.Collapsed;
         var prev = _targetDeviceId;
         if (!string.IsNullOrEmpty(prev))
             _ = _engine.ReleaseLeaseAsync(prev);
         _onClose();
+    }
+
+    private void ResetTabCaches()
+    {
+        _procRoot = null;
+        _toolsRoot = null;
+        _screenRoot = null;
+        _audioStructureKey = "";
+        _audioMasterSlider = null;
+        _audioMasterPct = null;
+        _audioSessionBindings.Clear();
+        _displayStructureKey = "";
+        _displayCountdownText = null;
+        _displayBrightnessBindings.Clear();
+        _renderedProcFilterKey = "";
+        _renderedLaunchKey = "";
+        _renderedProcRev = -1;
+        _renderedProcQueryKey = "";
     }
 
     public void RefreshDevices()
@@ -466,6 +519,8 @@ public sealed class ControlHubOverlay : UserControl
         DockPanel.SetDock(header, Dock.Top);
         dock.Children.Add(header);
 
+        var scrollStyle = CreateSleekScrollBarStyle();
+
         // Device switcher strip
         var devScroll = new ScrollViewer
         {
@@ -474,16 +529,18 @@ public sealed class ControlHubOverlay : UserControl
             Content = _deviceBar,
             Margin = new Thickness(0, 0, 0, 12)
         };
+        devScroll.Resources.Add(typeof(ScrollBar), scrollStyle);
         DockPanel.SetDock(devScroll, Dock.Top);
         dock.Children.Add(devScroll);
 
-        // Tab strip (horizontally scrollable on narrow windows so all 4 tabs never clip)
+        // Tab strip (horizontally scrollable on narrow windows so all 5 tabs never clip)
         var tabScroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _tabBar
         };
+        tabScroll.Resources.Add(typeof(ScrollBar), scrollStyle);
         var tabWrap = new Border
         {
             Background = HubUiKit.Solid(HubUiKit.BgDeep),
@@ -505,7 +562,12 @@ public sealed class ControlHubOverlay : UserControl
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _contentBody
         };
-        bodyScroll.Resources.Add(typeof(ScrollBar), CreateSleekScrollBarStyle());
+        bodyScroll.Resources.Add(typeof(ScrollBar), scrollStyle);
+        bodyScroll.SizeChanged += (_, _) =>
+        {
+            if (_activeTab == "processes" && _processSnap != null)
+                UpdateProcessMetricsOnly(_processSnap);
+        };
         dock.Children.Add(bodyScroll);
         card.Child = dock;
 
@@ -642,9 +704,7 @@ public sealed class ControlHubOverlay : UserControl
                 _processSnap = null;
                 _toolsSnap = null;
                 _lastProcessRev = 0;
-                _procRoot = null;
-                _toolsRoot = null;
-                _screenRoot = null;
+                ResetTabCaches();
                 _screenLastError = "";
                 _screenClient.Disconnect(silent: true);
                 if (!string.IsNullOrEmpty(prev)) _ = _engine.ReleaseLeaseAsync(prev);
@@ -689,12 +749,17 @@ public sealed class ControlHubOverlay : UserControl
             if (_activeTab == "screen") _screenClient.Disconnect(silent: true);
             _activeTab = id;
             _lastProcessRev = 0;
-            _procRoot = null;
-            _toolsRoot = null;
-            _screenRoot = null;
+            ResetTabCaches();
             RebuildTabs();
-            RenderLoadingState();
-            await RefreshActiveTabAsync(renewLease: true);
+            if (id == "screen")
+            {
+                RenderScreenTab();
+            }
+            else
+            {
+                RenderLoadingState();
+                await RefreshActiveTabAsync(renewLease: true);
+            }
         };
         _tabBar.Children.Add(btn);
     }
@@ -716,6 +781,13 @@ public sealed class ControlHubOverlay : UserControl
         if (!_isOpen || string.IsNullOrEmpty(_targetDeviceId)) return;
         var target = _targetDeviceId;
         var tab = _activeTab;
+
+        // Remote Desktop manages its own TCP 53319 KeepAlive stream; never rebuild toolbar or renew HTTP lease on 2.5s tick.
+        if (tab == "screen")
+        {
+            if (_screenRoot == null) RenderScreenTab();
+            return;
+        }
 
         if (renewLease)
             _ = _engine.RenewLeaseAsync(target, new[] { tab });
@@ -745,10 +817,6 @@ public sealed class ControlHubOverlay : UserControl
             _lastProcessRev = snap.Rev;
             RenderProcessesTab(snap);
         }
-        else if (tab == "screen")
-        {
-            RenderScreenTab();
-        }
         else if (tab == "tools")
         {
             var snap = await _engine.GetToolsSnapshotAsync(target);
@@ -766,13 +834,49 @@ public sealed class ControlHubOverlay : UserControl
         }
     }
 
-    private void RenderAudioTab(AudioSnapshot snap)
+    private static string BuildAudioStructureKey(AudioSnapshot snap)
+    {
+        var devs = string.Join("|", snap.Devices.Select(d => $"{d.Id}:{(d.IsDefault ? 1 : 0)}:{d.Name}"));
+        var sess = string.Join("|", snap.Sessions.Select(s => $"{s.Id}:{s.Name}:{(s.Muted ? 1 : 0)}:{(s.Active ? 1 : 0)}"));
+        return $"{snap.Ok}:{snap.Supported}:{snap.Error}:{snap.Note}:{snap.MasterMuted}::{devs}::{sess}";
+    }
+
+    internal void RenderAudioTab(AudioSnapshot snap)
     {
         _procRoot = null;
         _toolsRoot = null;
         _screenRoot = null;
-        _contentBody.Children.Clear();
+        _displayStructureKey = "";
         _countdownTimer.Stop();
+
+        var key = BuildAudioStructureKey(snap);
+        if (key == _audioStructureKey && _audioMasterSlider != null)
+        {
+            // Structure unchanged: update slider readouts in place with ZERO DOM rebuild or hover flicker!
+            _suppressSliderEvents = true;
+            try
+            {
+                _audioMasterSlider.Value = Math.Clamp(snap.MasterVolume, 0, 1);
+                if (_audioMasterPct != null) _audioMasterPct.Text = $"{(int)Math.Round(snap.MasterVolume * 100)}%";
+                foreach (var s in snap.Sessions)
+                {
+                    if (_audioSessionBindings.TryGetValue(s.Id, out var pair))
+                    {
+                        pair.slider.Value = Math.Clamp(s.Volume, 0, 1);
+                        pair.pct.Text = $"{(int)Math.Round(s.Volume * 100)}%";
+                    }
+                }
+            }
+            finally { _suppressSliderEvents = false; }
+            return;
+        }
+
+        _audioStructureKey = key;
+        _audioMasterSlider = null;
+        _audioMasterPct = null;
+        _audioSessionBindings.Clear();
+        AudioRebuildCount++;
+        _contentBody.Children.Clear();
 
         if (!snap.Supported)
         {
@@ -828,6 +932,8 @@ public sealed class ControlHubOverlay : UserControl
         var slider = HubUiKit.CreateTactileSlider(snap.MasterVolume, "拖动或点击轨道调节系统主音量");
         WireThrottledSlider(slider, "master", pctText, val =>
             _engine.SendAudioActionAsync(_targetDeviceId, new AudioActionRequest { Action = "setMasterVolume", Value = val }));
+        _audioMasterSlider = slider;
+        _audioMasterPct = pctText;
 
         Grid.SetColumn(muteBtn, 0);
         Grid.SetColumn(slider, 1);
@@ -1021,6 +1127,7 @@ public sealed class ControlHubOverlay : UserControl
                         SessionId = sid,
                         Value = val
                     }));
+                _audioSessionBindings[sid] = (sSlider, sPct);
 
                 Grid.SetColumn(nameCol, 0); Grid.SetColumn(sMuteBtn, 1); Grid.SetColumn(sSlider, 2); Grid.SetColumn(sPct, 3);
                 g.Children.Add(nameCol); g.Children.Add(sMuteBtn); g.Children.Add(sSlider); g.Children.Add(sPct);
@@ -1031,11 +1138,57 @@ public sealed class ControlHubOverlay : UserControl
         _contentBody.Children.Add(mixerCard);
     }
 
-    private void RenderDisplayTab(DisplayPowerSnapshot snap)
+    private static string BuildDisplayStructureKey(DisplayPowerSnapshot snap)
+    {
+        var disps = string.Join("|", snap.Displays.Select(d => $"{d.Id}:{d.Name}:{(d.SupportsBrightness ? 1 : 0)}:{(d.IsPrimary ? 1 : 0)}"));
+        bool hasCountdown = !string.IsNullOrEmpty(snap.PendingPowerAction) && snap.PendingPowerRemainingSec > 0;
+        return $"{snap.Ok}:{snap.Supported}:{snap.Error}:{snap.Note}:{snap.AllowRemotePower}:{snap.KeepAwake}:{hasCountdown}:{snap.PendingPowerAction}::{disps}";
+    }
+
+    internal void RenderDisplayTab(DisplayPowerSnapshot snap)
     {
         _procRoot = null;
         _toolsRoot = null;
         _screenRoot = null;
+        _audioStructureKey = "";
+
+        var key = BuildDisplayStructureKey(snap);
+        if (key == _displayStructureKey && _contentBody.Children.Count > 0)
+        {
+            // Structure unchanged: update brightness sliders & countdown label in place with ZERO DOM rebuild!
+            if (!string.IsNullOrEmpty(snap.PendingPowerAction) && snap.PendingPowerRemainingSec > 0)
+            {
+                _countdownTimer.Start();
+                if (_displayCountdownText != null)
+                {
+                    string label = snap.PendingPowerAction == "restart" ? "重启" : "关机";
+                    _displayCountdownText.Text = $"目标电脑将在 {snap.PendingPowerRemainingSec} 秒后{label} — 点击立即取消";
+                }
+            }
+            else
+            {
+                _countdownTimer.Stop();
+            }
+            _suppressSliderEvents = true;
+            try
+            {
+                foreach (var d in snap.Displays)
+                {
+                    if (_displayBrightnessBindings.TryGetValue(d.Id, out var pair))
+                    {
+                        pair.slider.Value = Math.Clamp(d.Brightness, 0, 1);
+                        pair.pct.Text = $"{(int)Math.Round(d.Brightness * 100)}%";
+                    }
+                }
+            }
+            finally { _suppressSliderEvents = false; }
+            return;
+        }
+
+        _displayStructureKey = key;
+        _displayCountdownText = null;
+        _displayBrightnessBindings.Clear();
+        DisplayRebuildCount++;
         _contentBody.Children.Clear();
 
         if (!snap.Supported)
@@ -1055,15 +1208,16 @@ public sealed class ControlHubOverlay : UserControl
         {
             _countdownTimer.Start();
             string label = snap.PendingPowerAction == "restart" ? "重启" : "关机";
+            _displayCountdownText = new TextBlock
+            {
+                Text = $"目标电脑将在 {snap.PendingPowerRemainingSec} 秒后{label} — 点击立即取消",
+                FontSize = 14.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = HubUiKit.Solid(Colors.White),
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
             var cancelBtn = HubUiKit.CreateExactButton(
-                new TextBlock
-                {
-                    Text = $"目标电脑将在 {snap.PendingPowerRemainingSec} 秒后{label} — 点击立即取消",
-                    FontSize = 14.5,
-                    FontWeight = FontWeights.Bold,
-                    Foreground = HubUiKit.Solid(Colors.White),
-                    HorizontalAlignment = HorizontalAlignment.Center
-                },
+                _displayCountdownText,
                 normalBg: Color.FromRgb(196, 62, 62),
                 hoverBg: Color.FromRgb(220, 74, 74),
                 pressedBg: Color.FromRgb(165, 48, 48),
@@ -1134,6 +1288,7 @@ public sealed class ControlHubOverlay : UserControl
                         DisplayId = did,
                         Value = val
                     }));
+                _displayBrightnessBindings[did] = (bSlider, pctText);
                 stack.Children.Add(bSlider);
             }
             else
@@ -1255,10 +1410,12 @@ public sealed class ControlHubOverlay : UserControl
 
     // ==================== Task Manager Tab (Zero Focus Loss + Incremental Updates) ====================
 
-    private void RenderProcessesTab(ProcessSnapshot snap)
+    internal void RenderProcessesTab(ProcessSnapshot snap)
     {
         _toolsRoot = null;
         _screenRoot = null;
+        _audioStructureKey = "";
+        _displayStructureKey = "";
         _countdownTimer.Stop();
 
         if (!snap.Supported)
@@ -1386,17 +1543,9 @@ public sealed class ControlHubOverlay : UserControl
             IsHitTestVisible = false,
             Visibility = string.IsNullOrEmpty(_procQuery) ? Visibility.Visible : Visibility.Collapsed
         };
-        _procSearchBox = new TextBox
-        {
-            Text = _procQuery,
-            FontSize = 13.5,
-            Foreground = HubUiKit.Solid(HubUiKit.InkPrimary),
-            CaretBrush = HubUiKit.Solid(HubUiKit.AccentAmber),
-            Background = System.Windows.Media.Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "按名称或进程号过滤实时任务列表"
-        };
+        _procSearchBox = CreateStyledInput("按名称或进程号过滤实时任务列表");
+        _procSearchBox.Text = _procQuery;
+        _procSearchBox.FontSize = 13.5;
         _procSearchBox.TextChanged += (_, _) =>
         {
             _procQuery = _procSearchBox.Text.Trim();
@@ -1405,8 +1554,8 @@ public sealed class ControlHubOverlay : UserControl
             _searchDebounceTimer.Stop();
             _searchDebounceTimer.Start();
         };
-        inputHost.Children.Add(_procSearchPlaceholder);
         inputHost.Children.Add(_procSearchBox);
+        inputHost.Children.Add(_procSearchPlaceholder);
 
         var clearBtn = HubUiKit.CreateExactButton(
             new TextBlock { Text = "清空", FontSize = 12, Foreground = HubUiKit.Solid(HubUiKit.InkSecondary), HorizontalAlignment = HorizontalAlignment.Center },
@@ -1429,7 +1578,7 @@ public sealed class ControlHubOverlay : UserControl
         searchWrap.Child = searchGrid;
         tbStack.Children.Add(searchWrap);
 
-        _procFilterRow = new StackPanel { Orientation = Orientation.Horizontal };
+        _procFilterRow = new WrapPanel { Orientation = Orientation.Horizontal };
         tbStack.Children.Add(_procFilterRow);
         toolbarCard.Child = tbStack;
         root.Children.Add(toolbarCard);
@@ -1473,6 +1622,8 @@ public sealed class ControlHubOverlay : UserControl
     {
         if (_procMetricsGrid == null) return;
         _procMetricsGrid.Children.Clear();
+        _procMetricsGrid.ColumnDefinitions.Clear();
+        _procMetricsGrid.RowDefinitions.Clear();
 
         var m = snap.Metrics ?? new SystemMetrics();
         double memPct = m.MemTotalMb > 0 ? Math.Clamp((double)m.MemUsedMb / m.MemTotalMb * 100.0, 0, 100) : 0;
@@ -1484,19 +1635,44 @@ public sealed class ControlHubOverlay : UserControl
         var c2 = CreateMetricCard("网络流量", $"↓ {FormatRate(m.NetRxKbps)}", $"↑ {FormatRate(m.NetTxKbps)}", null, HubUiKit.AccentAmber);
         var c3 = CreateMetricCard("磁盘读写", $"读 {FormatRate(m.DiskReadKbps)}", $"写 {FormatRate(m.DiskWriteKbps)}", null, HubUiKit.AccentSage);
 
-        Grid.SetColumn(c0, 0);
-        Grid.SetColumn(c1, 2);
-        Grid.SetColumn(c2, 4);
-        Grid.SetColumn(c3, 6);
-        _procMetricsGrid.Children.Add(c0);
-        _procMetricsGrid.Children.Add(c1);
-        _procMetricsGrid.Children.Add(c2);
-        _procMetricsGrid.Children.Add(c3);
+        bool narrow = ActualWidth > 0 && ActualWidth < 680;
+        if (narrow)
+        {
+            _procMetricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _procMetricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            _procMetricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _procMetricsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _procMetricsGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+            _procMetricsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            PlaceInGrid(_procMetricsGrid, c0, 0, 0);
+            PlaceInGrid(_procMetricsGrid, c1, 0, 1);
+            PlaceInGrid(_procMetricsGrid, c2, 1, 0);
+            PlaceInGrid(_procMetricsGrid, c3, 1, 1);
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                _procMetricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                if (i < 3) _procMetricsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            }
+            Grid.SetColumn(c0, 0);
+            Grid.SetColumn(c1, 2);
+            Grid.SetColumn(c2, 4);
+            Grid.SetColumn(c3, 6);
+            _procMetricsGrid.Children.Add(c0);
+            _procMetricsGrid.Children.Add(c1);
+            _procMetricsGrid.Children.Add(c2);
+            _procMetricsGrid.Children.Add(c3);
+        }
     }
 
     private void RebuildProcessFilterRow(int appCount)
     {
         if (_procFilterRow == null) return;
+        var fKey = $"{_procSort}|{_procAppsOnly}|{_showLaunchDrawer}|{appCount}";
+        if (fKey == _renderedProcFilterKey) return;
+        _renderedProcFilterKey = fKey;
         _procFilterRow.Children.Clear();
 
         void AddSortPill(string sortKey, string label, string tip)
@@ -1515,7 +1691,7 @@ public sealed class ControlHubOverlay : UserControl
                 pressedBg: HubUiKit.BgCardPressed,
                 borderColor: on ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
                 cornerRadius: 10, padding: new Thickness(12, 7, 12, 7), minHeight: 38, tooltip: tip);
-            btn.Margin = new Thickness(0, 0, 8, 0);
+            btn.Margin = new Thickness(0, 0, 8, 6);
             btn.Click += async (_, _) =>
             {
                 if (_procSort == sortKey) return;
@@ -1544,7 +1720,7 @@ public sealed class ControlHubOverlay : UserControl
             borderColor: _procAppsOnly ? HubUiKit.AccentSage : HubUiKit.BorderSubtle,
             cornerRadius: 10, padding: new Thickness(12, 7, 12, 7), minHeight: 38,
             tooltip: "只显示带有可见桌面窗口的前台应用，隐藏系统后台服务");
-        appsFilterBtn.Margin = new Thickness(0, 0, 8, 0);
+        appsFilterBtn.Margin = new Thickness(0, 0, 8, 6);
         appsFilterBtn.Click += async (_, _) =>
         {
             _procAppsOnly = !_procAppsOnly;
@@ -1562,11 +1738,13 @@ public sealed class ControlHubOverlay : UserControl
             borderColor: _showLaunchDrawer ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
             cornerRadius: 10, padding: new Thickness(12, 7, 12, 7), minHeight: 38,
             tooltip: "展开目标电脑白名单应用列表，一键远程启动");
+        launchToggle.Margin = new Thickness(0, 0, 0, 6);
         launchToggle.Click += (_, _) =>
         {
             _showLaunchDrawer = !_showLaunchDrawer;
             if (_procLaunchCard != null)
                 _procLaunchCard.Visibility = _showLaunchDrawer ? Visibility.Visible : Visibility.Collapsed;
+            if (_processSnap != null) RebuildLaunchDrawer(_processSnap);
             RebuildProcessFilterRow(_processSnap?.Apps.Count ?? appCount);
         };
         _procFilterRow.Children.Add(launchToggle);
@@ -1577,6 +1755,9 @@ public sealed class ControlHubOverlay : UserControl
         if (_procLaunchCard == null) return;
         _procLaunchCard.Visibility = _showLaunchDrawer ? Visibility.Visible : Visibility.Collapsed;
         if (!_showLaunchDrawer) return;
+        var lKey = string.Join("|", snap.Apps.Select(a => a.Id));
+        if (lKey == _renderedLaunchKey && ((StackPanel)_procLaunchCard.Child).Children.Count > 2) return;
+        _renderedLaunchKey = lKey;
 
         var stack = (StackPanel)_procLaunchCard.Child;
         while (stack.Children.Count > 2) stack.Children.RemoveAt(2);
@@ -1625,6 +1806,10 @@ public sealed class ControlHubOverlay : UserControl
     private void RebuildProcessRows(ProcessSnapshot snap)
     {
         if (_procListPanel == null) return;
+        var qKey = $"{_procSort}|{_procQuery}|{_procAppsOnly}|{snap.AllowRemoteProcess}";
+        if (snap.Rev > 0 && snap.Rev == _renderedProcRev && qKey == _renderedProcQueryKey) return;
+        _renderedProcRev = snap.Rev;
+        _renderedProcQueryKey = qKey;
         _procListPanel.Children.Clear();
 
         if (_procListSummary != null)
@@ -1908,10 +2093,12 @@ public sealed class ControlHubOverlay : UserControl
 
     // ==================== Productivity Tools Tab (Clipboard + Streaming File + URL + Whitelisted Actions) ====================
 
-    private void RenderToolsTab(ToolsSnapshot snap)
+    internal void RenderToolsTab(ToolsSnapshot snap)
     {
         _procRoot = null;
         _screenRoot = null;
+        _audioStructureKey = "";
+        _displayStructureKey = "";
         _countdownTimer.Stop();
 
         if (!snap.Supported)
@@ -2304,14 +2491,33 @@ public sealed class ControlHubOverlay : UserControl
         }
     }
 
+    [ThreadStatic]
+    private static ControlTemplate? _transparentInputTemplate;
+
+    private static ControlTemplate GetTransparentInputTemplate()
+    {
+        return _transparentInputTemplate ??= (ControlTemplate)XamlReader.Parse("""
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                             TargetType="TextBox">
+                <ScrollViewer x:Name="PART_ContentHost" Background="Transparent" VerticalAlignment="Center"/>
+            </ControlTemplate>
+            """);
+    }
+
     private static TextBox CreateStyledInput(string tooltip) => new()
     {
         FontSize = 13,
+        Height = double.NaN,
+        Padding = new Thickness(0),
         Foreground = HubUiKit.Solid(HubUiKit.InkPrimary),
         CaretBrush = HubUiKit.Solid(HubUiKit.AccentAmber),
         Background = System.Windows.Media.Brushes.Transparent,
+        BorderBrush = System.Windows.Media.Brushes.Transparent,
         BorderThickness = new Thickness(0),
         VerticalContentAlignment = VerticalAlignment.Center,
+        FocusVisualStyle = null,
+        Template = GetTransparentInputTemplate(),
         ToolTip = tooltip
     };
 
@@ -2329,8 +2535,8 @@ public sealed class ControlHubOverlay : UserControl
         box.TextChanged += (_, _) =>
             placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
         var g = new Grid();
-        g.Children.Add(placeholder);
         g.Children.Add(box);
+        g.Children.Add(placeholder);
         return new Border
         {
             Background = HubUiKit.Solid(HubUiKit.BgDeep),
@@ -2409,6 +2615,8 @@ public sealed class ControlHubOverlay : UserControl
     {
         _procRoot = null;
         _toolsRoot = null;
+        _audioStructureKey = "";
+        _displayStructureKey = "";
         _countdownTimer.Stop();
 
         bool isMobilePeer = false;
@@ -2463,24 +2671,21 @@ public sealed class ControlHubOverlay : UserControl
         };
         var barStack = new StackPanel();
 
-        var topLine = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        _screenControlRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var topLine = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+        _screenControlRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _screenStatsLabel = new TextBlock
         {
             Text = "未连接 · 零带宽与 CPU 占用",
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),
             FontSize = 12,
             Foreground = HubUiKit.Solid(HubUiKit.InkSecondary),
-            VerticalAlignment = VerticalAlignment.Center
+            Margin = new Thickness(2, 4, 0, 2)
         };
-        Grid.SetColumn(_screenControlRow, 0); Grid.SetColumn(_screenStatsLabel, 1);
-        topLine.Children.Add(_screenControlRow); topLine.Children.Add(_screenStatsLabel);
+        topLine.Children.Add(_screenControlRow);
+        topLine.Children.Add(_screenStatsLabel);
         barStack.Children.Add(topLine);
 
-        _screenDisplayRow = new StackPanel { Orientation = Orientation.Horizontal };
+        _screenDisplayRow = new WrapPanel { Orientation = Orientation.Horizontal };
         barStack.Children.Add(_screenDisplayRow);
         barCard.Child = barStack;
         root.Children.Add(barCard);
@@ -2590,10 +2795,12 @@ public sealed class ControlHubOverlay : UserControl
     private void UpdateScreenControls()
     {
         if (_screenControlRow == null || _screenDisplayRow == null) return;
+        ScreenToolbarRebuildCount++;
         _screenControlRow.Children.Clear();
         _screenDisplayRow.Children.Clear();
 
         bool connected = _screenClient.IsConnected;
+        bool connecting = _screenClient.IsConnecting;
 
         if (_screenStatusBanner != null)
         {
@@ -2618,11 +2825,11 @@ public sealed class ControlHubOverlay : UserControl
             }
         }
 
-        if (!connected && _screenStatsLabel != null)
+        if (!connected && !connecting && _screenStatsLabel != null)
             _screenStatsLabel.Text = "未连接 · 零带宽与 CPU 占用";
 
         var connBtn = HubUiKit.CreateExactButton(
-            MakeIconLabel(connected ? "\uE711" : "\uE768", connected ? "断开连接" : "连接远程桌面",
+            MakeIconLabel(connected ? "\uE711" : "\uE768", connected ? "断开连接" : (connecting ? "正在连接…" : "连接远程桌面"),
                 connected ? HubUiKit.DangerCoral : HubUiKit.AccentAmber, HubUiKit.InkPrimary),
             normalBg: connected ? HubUiKit.DangerBg : HubUiKit.AccentAmberSoft,
             hoverBg: connected ? HubUiKit.DangerBgHover : Color.FromArgb(68, 233, 152, 83),
@@ -2630,9 +2837,11 @@ public sealed class ControlHubOverlay : UserControl
             borderColor: connected ? HubUiKit.DangerCoral : HubUiKit.AccentAmber,
             cornerRadius: 11, padding: new Thickness(14, 8, 14, 8), minHeight: 40,
             tooltip: connected ? "立即断开远程桌面并释放目标电脑采集管线" : "连接目标电脑 TCP 53319 远程桌面流");
-        connBtn.Margin = new Thickness(0, 0, 8, 0);
+        connBtn.Margin = new Thickness(0, 0, 8, 6);
+        connBtn.IsEnabled = !connecting;
         connBtn.Click += async (_, _) =>
         {
+            if (_screenClient.IsConnecting) return;
             if (_screenClient.IsConnected)
             {
                 _screenLastError = "";
@@ -2651,14 +2860,16 @@ public sealed class ControlHubOverlay : UserControl
             _screenLastError = "";
             if (_screenStatsLabel != null) _screenStatsLabel.Text = $"正在连接 {ip}:{port} …";
             var (maxW, maxFps, quality) = CurrentScreenPreset();
-            var ok = await _screenClient.ConnectAsync(ip, port, new ScreenHelloConfig
+            var task = _screenClient.ConnectAsync(ip, port, new ScreenHelloConfig
             {
                 DisplayIndex = _screenDisplayIdx,
                 MaxWidth = maxW,
                 MaxFps = maxFps,
                 Quality = quality
             });
-            if (ok) UpdateScreenControls();
+            UpdateScreenControls();
+            await task;
+            UpdateScreenControls();
         };
         _screenControlRow.Children.Add(connBtn);
 
@@ -2673,7 +2884,7 @@ public sealed class ControlHubOverlay : UserControl
                 hoverBg: HubUiKit.BgCardHover, pressedBg: HubUiKit.BgCardPressed,
                 borderColor: on ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
                 cornerRadius: 9, padding: new Thickness(11, 6, 11, 6), minHeight: 38, tooltip: $"切换画质与帧率档位：{presets[idx]}");
-            pb.Margin = new Thickness(0, 0, 6, 0);
+            pb.Margin = new Thickness(0, 0, 6, 6);
             pb.Click += async (_, _) =>
             {
                 _screenPresetIdx = idx;
@@ -2701,7 +2912,7 @@ public sealed class ControlHubOverlay : UserControl
                     hoverBg: HubUiKit.BgCardHover, pressedBg: HubUiKit.BgCardPressed,
                     borderColor: on ? HubUiKit.AccentSage : HubUiKit.BorderSubtle,
                     cornerRadius: 9, padding: new Thickness(10, 5, 10, 5), minHeight: 34, tooltip: $"切换到 {d.Name}");
-                db.Margin = new Thickness(0, 0, 6, 0);
+                db.Margin = new Thickness(0, 0, 6, 4);
                 db.Click += async (_, _) =>
                 {
                     _screenDisplayIdx = dIdx;
@@ -2716,22 +2927,25 @@ public sealed class ControlHubOverlay : UserControl
 
     private void WireCanvasInputHandlers(Border frame, WpfImage img)
     {
-        bool TryNorm(System.Windows.Input.MouseEventArgs e, out double nx, out double ny)
+        bool TryNorm(System.Windows.Input.MouseEventArgs e, out double nx, out double ny, bool allowOutside = false)
         {
             nx = ny = 0;
             if (!_screenClient.IsConnected || img.ActualWidth < 4 || img.ActualHeight < 4) return false;
             var pt = e.GetPosition(img);
-            if (pt.X < 0 || pt.Y < 0 || pt.X > img.ActualWidth || pt.Y > img.ActualHeight) return false;
+            if (!allowOutside && (pt.X < 0 || pt.Y < 0 || pt.X > img.ActualWidth || pt.Y > img.ActualHeight)) return false;
             nx = Math.Clamp(pt.X / img.ActualWidth, 0, 1);
             ny = Math.Clamp(pt.Y / img.ActualHeight, 0, 1);
+            _lastCanvasNormX = nx;
+            _lastCanvasNormY = ny;
             return true;
         }
 
         img.MouseMove += (_, e) =>
         {
-            if (!TryNorm(e, out var nx, out var ny)) return;
+            bool dragging = _pressedCanvasButton != null;
+            if (!TryNorm(e, out var nx, out var ny, allowOutside: dragging)) return;
             long now = ProtocolJson.NowMillis();
-            if (now - _lastMouseMoveSentMs < 25) return;
+            if (now - _lastMouseMoveSentMs < 20) return;
             _lastMouseMoveSentMs = now;
             _ = _screenClient.SendMouseAsync(ScreenStreamProtocol.MouseMove, nx, ny, displayIndex: (byte)_screenDisplayIdx);
         };
@@ -2740,12 +2954,7 @@ public sealed class ControlHubOverlay : UserControl
         {
             frame.Focus();
             if (!TryNorm(e, out var nx, out var ny)) return;
-            if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
-            {
-                _ = _screenClient.SendMouseAsync(ScreenStreamProtocol.MouseDoubleClick, nx, ny, displayIndex: (byte)_screenDisplayIdx);
-                e.Handled = true;
-                return;
-            }
+            // Send faithful down/up pairs so rapid clicks naturally trigger native double/triple-click on host
             byte ev = e.ChangedButton switch
             {
                 MouseButton.Left => ScreenStreamProtocol.MouseLeftDown,
@@ -2755,6 +2964,8 @@ public sealed class ControlHubOverlay : UserControl
             };
             if (ev != 255)
             {
+                _pressedCanvasButton = e.ChangedButton;
+                img.CaptureMouse();
                 _ = _screenClient.SendMouseAsync(ev, nx, ny, displayIndex: (byte)_screenDisplayIdx);
                 e.Handled = true;
             }
@@ -2762,7 +2973,8 @@ public sealed class ControlHubOverlay : UserControl
 
         img.MouseUp += (_, e) =>
         {
-            if (!TryNorm(e, out var nx, out var ny)) return;
+            bool wasCaptured = _pressedCanvasButton == e.ChangedButton;
+            if (!TryNorm(e, out var nx, out var ny, allowOutside: wasCaptured)) return;
             byte ev = e.ChangedButton switch
             {
                 MouseButton.Left => ScreenStreamProtocol.MouseLeftUp,
@@ -2772,9 +2984,26 @@ public sealed class ControlHubOverlay : UserControl
             };
             if (ev != 255)
             {
+                if (wasCaptured) _pressedCanvasButton = null;
+                if (img.IsMouseCaptured) img.ReleaseMouseCapture();
                 _ = _screenClient.SendMouseAsync(ev, nx, ny, displayIndex: (byte)_screenDisplayIdx);
                 e.Handled = true;
             }
+        };
+
+        img.LostMouseCapture += (_, _) =>
+        {
+            if (_pressedCanvasButton == null || !_screenClient.IsConnected) return;
+            byte ev = _pressedCanvasButton.Value switch
+            {
+                MouseButton.Left => ScreenStreamProtocol.MouseLeftUp,
+                MouseButton.Right => ScreenStreamProtocol.MouseRightUp,
+                MouseButton.Middle => ScreenStreamProtocol.MouseMiddleUp,
+                _ => (byte)255
+            };
+            _pressedCanvasButton = null;
+            if (ev != 255)
+                _ = _screenClient.SendMouseAsync(ev, _lastCanvasNormX, _lastCanvasNormY, displayIndex: (byte)_screenDisplayIdx);
         };
 
         img.MouseWheel += (_, e) =>
@@ -2792,23 +3021,50 @@ public sealed class ControlHubOverlay : UserControl
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             ushort canonical = MapWpfKeyToCanonical(key);
             if (canonical == 0) return;
+
             byte mods = 0;
-            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) mods |= ScreenStreamProtocol.ModCtrl;
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) mods |= ScreenStreamProtocol.ModShift;
-            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) mods |= ScreenStreamProtocol.ModAlt;
-            if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) mods |= ScreenStreamProtocol.ModMeta;
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            bool alt = (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            bool meta = (Keyboard.Modifiers & ModifierKeys.Windows) != 0;
+            if (ctrl) mods |= ScreenStreamProtocol.ModCtrl;
+            if (shift) mods |= ScreenStreamProtocol.ModShift;
+            if (alt) mods |= ScreenStreamProtocol.ModAlt;
+            if (meta) mods |= ScreenStreamProtocol.ModMeta;
+
+            // Translate common Ctrl+C/V/Z/A to cross-OS semantic chords when controlling a macOS host
+            bool remoteIsMac = string.Equals(_screenClient.LastStatus?.HostPlatform, "macos", StringComparison.OrdinalIgnoreCase);
+            if (remoteIsMac && ctrl && !alt && !shift && !meta)
+            {
+                ushort semantic = canonical switch
+                {
+                    (ushort)'C' => ScreenStreamProtocol.KeyCopy,
+                    (ushort)'V' => ScreenStreamProtocol.KeyPaste,
+                    (ushort)'Z' => ScreenStreamProtocol.KeyUndo,
+                    (ushort)'A' => ScreenStreamProtocol.KeySelectAll,
+                    _ => (ushort)0
+                };
+                if (semantic != 0)
+                {
+                    _ = _screenClient.SendKeyAsync(ScreenStreamProtocol.KeyTap, 0, semantic);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
             _ = _screenClient.SendKeyAsync(ScreenStreamProtocol.KeyTap, mods, canonical);
             e.Handled = true;
         };
     }
 
-    private static ushort MapWpfKeyToCanonical(Key k) => k switch
+    internal static ushort MapWpfKeyToCanonical(Key k) => k switch
     {
         Key.Escape => ScreenStreamProtocol.KeyEscape,
         Key.Enter => ScreenStreamProtocol.KeyReturn,
         Key.Tab => ScreenStreamProtocol.KeyTab,
         Key.Back => ScreenStreamProtocol.KeyBackspace,
         Key.Delete => ScreenStreamProtocol.KeyDelete,
+        Key.Insert => ScreenStreamProtocol.KeyInsert,
         Key.Space => ScreenStreamProtocol.KeySpace,
         Key.Left => ScreenStreamProtocol.KeyLeft,
         Key.Right => ScreenStreamProtocol.KeyRight,
@@ -2818,8 +3074,20 @@ public sealed class ControlHubOverlay : UserControl
         Key.End => ScreenStreamProtocol.KeyEnd,
         Key.PageUp => ScreenStreamProtocol.KeyPageUp,
         Key.PageDown => ScreenStreamProtocol.KeyPageDown,
+        Key.OemMinus or Key.Subtract => ScreenStreamProtocol.KeyMinus,
+        Key.OemPlus or Key.Add => ScreenStreamProtocol.KeyEqual,
+        Key.OemOpenBrackets => ScreenStreamProtocol.KeyLeftBracket,
+        Key.OemCloseBrackets => ScreenStreamProtocol.KeyRightBracket,
+        Key.OemPipe or Key.OemBackslash => ScreenStreamProtocol.KeyBackslash,
+        Key.OemSemicolon => ScreenStreamProtocol.KeySemicolon,
+        Key.OemQuotes => ScreenStreamProtocol.KeyQuote,
+        Key.OemTilde => ScreenStreamProtocol.KeyGrave,
+        Key.OemComma => ScreenStreamProtocol.KeyComma,
+        Key.OemPeriod or Key.Decimal => ScreenStreamProtocol.KeyPeriod,
+        Key.OemQuestion or Key.Divide => ScreenStreamProtocol.KeySlash,
         >= Key.F1 and <= Key.F12 => (ushort)(30 + (k - Key.F1)),
         >= Key.D0 and <= Key.D9 => (ushort)('0' + (k - Key.D0)),
+        >= Key.NumPad0 and <= Key.NumPad9 => (ushort)('0' + (k - Key.NumPad0)),
         >= Key.A and <= Key.Z => (ushort)('A' + (k - Key.A)),
         _ => 0
     };
@@ -2852,6 +3120,33 @@ public sealed class ControlHubOverlay : UserControl
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+                <Style.Triggers>
+                    <Trigger Property="Orientation" Value="Horizontal">
+                        <Setter Property="Width" Value="Auto"/>
+                        <Setter Property="MinWidth" Value="0"/>
+                        <Setter Property="Height" Value="6"/>
+                        <Setter Property="MinHeight" Value="6"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ScrollBar">
+                                    <Grid Background="Transparent">
+                                        <Track x:Name="PART_Track" IsDirectionReversed="False" Orientation="Horizontal">
+                                            <Track.Thumb>
+                                                <Thumb Cursor="Hand">
+                                                    <Thumb.Template>
+                                                        <ControlTemplate TargetType="Thumb">
+                                                            <Border Background="#527B96BA" CornerRadius="3" Margin="2,1,2,0"/>
+                                                        </ControlTemplate>
+                                                    </Thumb.Template>
+                                                </Thumb>
+                                            </Track.Thumb>
+                                        </Track>
+                                    </Grid>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Trigger>
+                </Style.Triggers>
             </Style>
             """);
     }
@@ -2892,6 +3187,7 @@ public sealed class ControlHubOverlay : UserControl
         };
         slider.ValueChanged += (_, e) =>
         {
+            if (_suppressSliderEvents) return;
             readout.Text = $"{(int)Math.Round(e.NewValue * 100)}%";
             long now = ProtocolJson.NowMillis();
             if (dragging || slider.IsMouseCaptureWithin || slider.IsKeyboardFocused)

@@ -30,6 +30,7 @@ public sealed class WindowsProcessService : IDisposable
     private volatile bool _leaseActive;
     private long _sampleCount;
     private long _rev;
+    private ulong _lastContentSig;
     private long _lastSampleMs;
     private bool _disposed;
 
@@ -196,6 +197,7 @@ public sealed class WindowsProcessService : IDisposable
         if (ok && (action is "close" or "kill" or "launch"))
         {
             Thread.Sleep(120);
+            lock (_lock) { _lastContentSig = 0; }
             SampleOnce();
         }
 
@@ -560,9 +562,31 @@ public sealed class WindowsProcessService : IDisposable
                 UptimeSec = Environment.TickCount64 / 1000L
             };
             _lastSampleMs = now;
-            _rev++;
+            ulong sig = ComputeListSignature(list);
+            if (_rev == 0 || sig != _lastContentSig)
+            {
+                _lastContentSig = sig;
+                _rev++;
+            }
             Interlocked.Increment(ref _sampleCount);
         }
+    }
+
+    private static ulong ComputeListSignature(List<ProcessItem> list)
+    {
+        // Only bump Rev when processes appear/disappear, window state changes, or CPU/RAM shifts meaningfully
+        // so sinceRev incremental polling genuinely short-circuits steady states and avoids UI thrashing.
+        ulong h = 14695981039346656037UL ^ (ulong)list.Count;
+        foreach (var p in list)
+        {
+            ulong item = ((ulong)(uint)p.Pid << 32)
+                | ((ulong)(p.HasWindow ? 1u : 0u) << 31)
+                | ((ulong)((uint)Math.Round(p.CpuPct) & 0xFF) << 20)
+                | ((ulong)((uint)(p.MemMb / 8.0) & 0xFFFFF));
+            h ^= item;
+            h *= 1099511628211UL;
+        }
+        return h;
     }
 
     private void EnsureLaunchableApps()

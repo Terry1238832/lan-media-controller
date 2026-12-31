@@ -44,13 +44,17 @@ final class MacAudioController {
                 err = "无效的音频设备 ID"
             }
         case "setsessionvolume":
-            playerSessionsCachedAtMs = 0
-            if !setPlayerAppVolume(bundleId: req.sessionId, volume: max(0, min(1, req.value))) {
+            let norm = max(0, min(1, req.value))
+            if setPlayerAppVolume(bundleId: req.sessionId, volume: norm) {
+                updateCachedSession(bundleId: req.sessionId, volume: norm, muted: norm < 0.005)
+            } else {
                 err = "无法调节该播放器音量（请在系统设置中允许自动化权限）"
             }
         case "setsessionmute":
-            playerSessionsCachedAtMs = 0
-            if !setPlayerAppVolume(bundleId: req.sessionId, volume: req.muted ? 0 : 0.8) {
+            let norm = req.muted ? 0.0 : 0.8
+            if setPlayerAppVolume(bundleId: req.sessionId, volume: norm) {
+                updateCachedSession(bundleId: req.sessionId, volume: norm, muted: req.muted)
+            } else {
                 err = "无法静音该播放器"
             }
         default:
@@ -323,6 +327,15 @@ final class MacAudioController {
         cachedPlayerSessions = out
         playerSessionsCachedAtMs = now
         return out
+    }
+
+    private func updateCachedSession(bundleId: String, volume: Double, muted: Bool) {
+        let key = bundleId.lowercased()
+        if let idx = cachedPlayerSessions.firstIndex(where: { $0.id == key }) {
+            cachedPlayerSessions[idx].volume = (volume * 1000).rounded() / 1000
+            cachedPlayerSessions[idx].muted = muted
+            playerSessionsCachedAtMs = nowMillis()
+        }
     }
 
     private func setPlayerAppVolume(bundleId: String, volume: Double) -> Bool {

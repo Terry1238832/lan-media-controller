@@ -344,10 +344,10 @@ final class SyncEngine: ObservableObject {
         if hasPeers && (hasPlaying || hasLeases || tickCounter % 2 == 0) {
             syncAllKnownPeers()
         }
-        let announceStride = (hasPeers || hasLeases) ? 4 : 8
+        let announceStride = (hasPeers || hasLeases) ? 4 : 10 // 6s active, 15s idle
         if tickCounter % announceStride == 0 { sendUdpAnnouncement(announce: false) }
-        let sweepStride = hasPeers ? 20 : 30
-        if tickCounter % sweepStride == 0 { scanNearbyDevices() }
+        // Rely on UDP multicast + direct HTTP; only fallback-sweep /24 every ~3 min if zero peers exist.
+        if !hasPeers && tickCounter % 120 == 0 { scanNearbyDevices() }
     }
 
     private func syncAllKnownPeers() {
@@ -805,8 +805,12 @@ final class SyncEngine: ObservableObject {
             let resp = leaseManager.renew(clientId: req.clientId, topics: req.topics, ttlMs: req.ttlMs)
             return (200, (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8))
         case ("DELETE", "/api/lmc/v2/lease"):
-            let req = (try? JSONDecoder().decode(LeaseRequest.self, from: bodyData)) ?? LeaseRequest()
-            let resp = leaseManager.release(clientId: req.clientId)
+            let comps = URLComponents(string: "http://localhost" + path)
+            var cid = comps?.queryItems?.first(where: { $0.name.lowercased() == "clientid" })?.value ?? ""
+            if cid.isEmpty, let req = try? JSONDecoder().decode(LeaseRequest.self, from: bodyData) {
+                cid = req.clientId
+            }
+            let resp = leaseManager.release(clientId: cid)
             return (200, (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8))
         case ("GET", "/api/lmc/v2/audio"):
             let audioCtrl = self.audioController
@@ -907,7 +911,8 @@ final class SyncEngine: ObservableObject {
         }
         guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
         let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
-        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId))
+        let enc = deviceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviceId
+        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease?clientId=\(enc)", payload: Optional<LeaseRequest>.none)
     }
 
     func fetchAudioSnapshot(targetDeviceId: String) async -> AudioSnapshot {

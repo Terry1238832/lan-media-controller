@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class ScreenStreamClient(
     private val onFrame: (bitmap: Bitmap, width: Int, height: Int, stats: String) -> Unit,
     private val onStatus: (ScreenHostStatus) -> Unit,
-    private val onDisconnected: (reason: String) -> Unit
+    private val onDisconnected: (reason: String) -> Unit,
+    private val onKeepAlive: ((stats: String) -> Unit)? = null
 ) {
     companion object {
         const val DEFAULT_STREAM_PORT = 53319
@@ -64,6 +65,8 @@ class ScreenStreamClient(
     }
 
     private val connected = AtomicBoolean(false)
+    private val connecting = AtomicBoolean(false)
+    private val sessionGen = AtomicInteger(0)
     private val lastSeq = AtomicInteger(0)
     private val outSeq = AtomicInteger(1)
     private val writeLock = Any()
@@ -74,11 +77,16 @@ class ScreenStreamClient(
     @Volatile private var socket: Socket? = null
     @Volatile private var outStream: OutputStream? = null
     @Volatile private var keepAliveFuture: ScheduledFuture<*>? = null
+    @Volatile private var released = false
 
     val isConnected: Boolean get() = connected.get()
+    val isConnecting: Boolean get() = connecting.get()
 
     fun connect(hostIp: String, streamPort: Int, displayIndex: Int, maxWidth: Int, maxFps: Int, quality: Int) {
+        if (released) return
         disconnect(silent = true)
+        val gen = sessionGen.incrementAndGet()
+        connecting.set(true)
         ioExec.execute {
             val port = if (streamPort > 0) streamPort else DEFAULT_STREAM_PORT
             var sock: Socket? = null
@@ -86,11 +94,19 @@ class ScreenStreamClient(
             try {
                 sock = Socket().apply {
                     tcpNoDelay = true
-                    soTimeout = 6000
+                    keepAlive = true
+                    // Never set a short read soTimeout: static desktop sends 0 fps video frames by design
+                    // (host emits 12-byte keepalive pings and TCP detects dead peers cleanly).
+                    soTimeout = 0
                     connect(InetSocketAddress(hostIp, port), 3500)
+                }
+                if (sessionGen.get() != gen || released) {
+                    try { sock.close() } catch (_: Exception) {}
+                    return@execute
                 }
                 socket = sock
                 outStream = sock.getOutputStream()
+                connecting.set(false)
                 connected.set(true)
 
                 val hello = JSONObject().apply {
@@ -104,7 +120,7 @@ class ScreenStreamClient(
                 writeFrameLocked(TYPE_HELLO, hello)
 
                 keepAliveFuture = keepAliveExec.scheduleAtFixedRate({
-                    if (!connected.get()) return@scheduleAtFixedRate
+                    if (sessionGen.get() != gen || !connected.get()) return@scheduleAtFixedRate
                     val buf = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(lastSeq.get()).array()
                     sendAsync(TYPE_KEEPALIVE, buf)
                 }, 1, 1, TimeUnit.SECONDS)
@@ -115,8 +131,10 @@ class ScreenStreamClient(
                 var bytes = 0L
                 var winStart = System.currentTimeMillis()
                 var lastStats = "已连接"
+                var lastW = 0
+                var lastH = 0
 
-                while (connected.get() && !sock.isClosed) {
+                while (sessionGen.get() == gen && connected.get() && !sock.isClosed) {
                     din.readFully(hdr)
                     if (hdr[0] != MAGIC_0 || hdr[1] != MAGIC_1) break
                     val type = hdr[2]
@@ -134,11 +152,17 @@ class ScreenStreamClient(
                             dropReason = st.error.ifBlank { "目标电脑拒绝了远程桌面连接" }
                             break
                         }
+                    } else if (type == TYPE_KEEPALIVE) {
+                        if (lastW > 0 && lastH > 0) {
+                            onKeepAlive?.invoke("0 fps（画面静止节能中）· ${lastW}×${lastH}")
+                        }
                     } else if (type == TYPE_VIDEO && payload.size > VIDEO_META_SIZE) {
                         lastSeq.set(seq)
                         val mbb = ByteBuffer.wrap(payload, 0, VIDEO_META_SIZE).order(ByteOrder.BIG_ENDIAN)
                         val w = mbb.short.toInt() and 0xFFFF
                         val h = mbb.short.toInt() and 0xFFFF
+                        lastW = w
+                        lastH = h
                         val imgLen = payload.size - VIDEO_META_SIZE
                         val bmp = BitmapFactory.decodeByteArray(payload, VIDEO_META_SIZE, imgLen)
                         if (bmp != null) {
@@ -151,33 +175,48 @@ class ScreenStreamClient(
                                 frames = 0
                                 bytes = 0L
                                 winStart = now
+                            } else if (lastStats == "已连接") {
+                                lastStats = "${w}×${h} · 已连接"
                             }
                             onFrame(bmp, w, h, lastStats)
                         }
                     }
                 }
             } catch (e: Exception) {
-                if (connected.get()) dropReason = "远程桌面连接中断：${e.message ?: "网络异常"}"
+                if (sessionGen.get() == gen && (connected.get() || connecting.get())) {
+                    dropReason = "远程桌面连接中断：${e.message ?: "网络异常"}"
+                }
             } finally {
-                val was = connected.getAndSet(false)
-                keepAliveFuture?.cancel(false)
-                keepAliveFuture = null
                 try { sock?.close() } catch (_: Exception) {}
-                socket = null
-                outStream = null
-                if (was) onDisconnected(dropReason)
+                if (sessionGen.get() == gen) {
+                    val was = connected.getAndSet(false) || connecting.getAndSet(false)
+                    keepAliveFuture?.cancel(false)
+                    keepAliveFuture = null
+                    socket = null
+                    outStream = null
+                    if (was) onDisconnected(dropReason)
+                }
             }
         }
     }
 
     fun disconnect(silent: Boolean = false) {
-        val was = connected.getAndSet(false)
+        sessionGen.incrementAndGet()
+        val was = connected.getAndSet(false) || connecting.getAndSet(false)
         keepAliveFuture?.cancel(false)
         keepAliveFuture = null
         try { socket?.close() } catch (_: Exception) {}
         socket = null
         outStream = null
         if (was && !silent) onDisconnected("")
+    }
+
+    fun release() {
+        released = true
+        disconnect(silent = true)
+        ioExec.shutdownNow()
+        sendExec.shutdownNow()
+        keepAliveExec.shutdownNow()
     }
 
     fun sendMouse(eventType: Byte, normX: Double, normY: Double, wheelDelta: Short = 0, wheelHDelta: Short = 0, displayIndex: Byte = 0) {
