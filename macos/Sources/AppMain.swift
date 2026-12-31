@@ -3,6 +3,9 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
+    var statusMenu: NSMenu?
+    var popover: NSPopover?
+    weak var engineRef: SyncEngine?
     let startMinimized = CommandLine.arguments.contains("--minimized")
     var onShowWindow: (() -> Void)?
     var onHideWindow: (() -> Void)?
@@ -29,15 +32,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = item.button {
-            btn.image = NSImage(systemSymbolName: "sun.horizon.fill", accessibilityDescription: "声屿")
-            btn.action = #selector(showMainWindow)
+            btn.image = NSImage(systemSymbolName: "sun.horizon.fill", accessibilityDescription: "声屿快捷控制")
+            btn.toolTip = "左键：快捷控制浮窗  |  右键：菜单"
+            btn.action = #selector(handleStatusBarClick(_:))
             btn.target = self
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "打开声屿", action: #selector(showMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "快捷控制浮窗", action: #selector(togglePopoverAction), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "打开聚合中控台", action: #selector(openControlHubWindow), keyEquivalent: "k"))
+        menu.addItem(NSMenuItem(title: "打开声屿主窗口", action: #selector(showMainWindow), keyEquivalent: "o"))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "退出 声屿", action: #selector(quitApp), keyEquivalent: "q"))
-        item.menu = menu
+        self.statusMenu = menu
         self.statusItem = item
 
         if startMinimized {
@@ -57,6 +64,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
+        if let ev = NSApp.currentEvent, ev.type == .rightMouseUp {
+            popover?.performClose(nil)
+            if let menu = statusMenu {
+                statusItem?.popUpMenu(menu)
+            }
+            return
+        }
+        togglePopoverAction()
+    }
+
+    @objc func togglePopoverAction() {
+        guard let btn = statusItem?.button, let engine = engineRef else {
+            showMainWindow()
+            return
+        }
+        if let pop = popover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.appearance = NSAppearance(named: .darkAqua)
+        pop.contentViewController = NSHostingController(
+            rootView: MenuBarQuickPopoverView(
+                engine: engine,
+                onOpenMain: { [weak self] in
+                    self?.popover?.performClose(nil)
+                    self?.showMainWindow()
+                },
+                onOpenHub: { [weak self] devId in
+                    self?.popover?.performClose(nil)
+                    self?.showMainWindow()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        NotificationCenter.default.post(name: Notification.Name("SoundIsleOpenControlHub"), object: devId)
+                    }
+                },
+                onQuit: { [weak self] in
+                    self?.quitApp()
+                }
+            )
+        )
+        self.popover = pop
+        pop.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
+        pop.contentViewController?.view.window?.makeKey()
+    }
+
+    @objc func openControlHubWindow() {
+        popover?.performClose(nil)
+        showMainWindow()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            NotificationCenter.default.post(name: Notification.Name("SoundIsleOpenControlHub"), object: nil)
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         onHideWindow?()
         return false
@@ -70,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showMainWindow() {
+        popover?.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
         for win in NSApp.windows {
             if win.canBecomeMain {
@@ -94,6 +158,7 @@ struct LanMediaControllerApp: App {
         WindowGroup("声屿") {
             ContentView(engine: engine, lifecycle: lifecycle)
                 .onAppear {
+                    appDelegate.engineRef = engine
                     lifecycle.onTierChanged = { tier in
                         engine.setForegroundUIActive(tier != .suspendedHidden)
                     }
@@ -121,6 +186,14 @@ struct LanMediaControllerApp: App {
         .defaultSize(width: 1060, height: 686)
         .windowResizability(.contentMinSize)
         .windowStyle(.hiddenTitleBar)
-        .commands { CommandGroup(replacing: .newItem) {} }
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .windowSize) {
+                Button("聚合中控台") {
+                    NotificationCenter.default.post(name: Notification.Name("SoundIsleOpenControlHub"), object: nil)
+                }
+                .keyboardShortcut("k", modifiers: .command)
+            }
+        }
     }
 }

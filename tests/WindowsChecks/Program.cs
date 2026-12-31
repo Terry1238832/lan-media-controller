@@ -206,6 +206,64 @@ internal static class Program
         Render(window, 400, 446, output, "long-names");
         window.Present(new[] { phone }, "Wi-Fi", "192.168.1.28", false);
         Check(window.Deck.DeviceLabel.Text == phone.Alias, "Lost peer falls back to remaining device");
+
+        // Phase 1 Control Hub, LeaseManager, anti-CSRF guard & cancellable power checks
+        Check(LeaseManager.IsPrivateLanAddress("192.168.1.20") && LeaseManager.IsPrivateLanAddress("10.0.0.5") && LeaseManager.IsPrivateLanAddress("127.0.0.1"),
+            "Accept private LAN & loopback addresses");
+        Check(!LeaseManager.IsPrivateLanAddress("8.8.8.8") && !LeaseManager.IsPrivateLanAddress("1.1.1.1"),
+            "Reject public internet addresses on v2 control API");
+
+        var leases = new LeaseManager();
+        var topicEvents = new List<(string topic, bool on)>();
+        leases.TopicActivationChanged += (t, on) => topicEvents.Add((t, on));
+        leases.Renew("client-a", new[] { "audio" }, ttlMs: 4000, nowMs: 1000);
+        Check(leases.HasActiveLease("audio", nowMs: 2000) && !leases.HasActiveLease("display", nowMs: 2000),
+            "Lease activates only requested topic");
+        leases.Renew("client-a", new[] { "display" }, ttlMs: 4000, nowMs: 2500);
+        Check(!leases.HasActiveLease("audio", nowMs: 2600) && leases.HasActiveLease("display", nowMs: 2600),
+            "Switching tab immediately drops old topic lease");
+        Check(!leases.HasActiveLease("display", nowMs: 7000) && !leases.HasAnyLease(nowMs: 7000),
+            "Expired lease auto-recycles to zero active collectors");
+        Check(topicEvents.Count >= 4, "Topic activation callbacks fired on lease start and stop");
+
+        using (var testEngine = new SyncEngine())
+        {
+            var badHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var (stNoHdr, _) = testEngine.HandleV2Request("GET", "/api/lmc/v2/audio", badHeaders, "", "192.168.1.5");
+            Check(stNoHdr == 403, "Reject v2 control request without anti-CSRF client header");
+
+            var okHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [LeaseManager.ClientHeaderName] = LeaseManager.ClientHeaderValue
+            };
+            var (stPublic, _) = testEngine.HandleV2Request("GET", "/api/lmc/v2/audio", okHeaders, "", "8.8.8.8");
+            Check(stPublic == 403, "Reject v2 control request from non-private IP");
+
+            var (stLease, _) = testEngine.HandleV2Request("POST", "/api/lmc/v2/lease", okHeaders,
+                "{\"clientId\":\"ios-1\",\"topics\":[\"audio\"],\"ttlMs\":5000}", "192.168.1.5");
+            Check(stLease == 200 && testEngine.Leases.HasActiveLease("audio"), "Accept valid LAN lease request");
+            testEngine.HandleV2Request("DELETE", "/api/lmc/v2/lease", okHeaders, "{\"clientId\":\"ios-1\"}", "192.168.1.5");
+            Check(!testEngine.Leases.HasAnyLease(), "Release LAN lease cleanly");
+        }
+
+        string executedPower = "";
+        using (var powerSvc = new WindowsDisplayPowerService(act => executedPower = act))
+        {
+            powerSvc.AllowRemotePower = false;
+            var denied = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "shutdown", DelaySec = 5 }, isRemote: true);
+            Check(!denied.Ok && string.IsNullOrEmpty(denied.PendingPowerAction), "Deny remote shutdown when AllowRemotePower is off");
+
+            powerSvc.AllowRemotePower = true;
+            var armed = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "restart", DelaySec = 5 }, isRemote: true);
+            Check(armed.Ok && armed.PendingPowerAction == "restart" && armed.PendingPowerRemainingSec >= 4, "Arm 5s cancellable restart countdown");
+            var cancelled = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "cancelPower" }, isRemote: true);
+            Check(cancelled.Ok && string.IsNullOrEmpty(cancelled.PendingPowerAction) && string.IsNullOrEmpty(executedPower),
+                "Cancel pending power action before execution");
+        }
+
+        window.OpenControlHubFor("pc");
+        Check(window.HubHost.Visibility == Visibility.Visible, "Open Control Hub overlay cleanly");
+        Render(window, 1060, 686, output, "control-hub");
         window.Close();
     }
 

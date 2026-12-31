@@ -27,6 +27,8 @@ public partial class MainWindow : Window
     private readonly ForegroundMotionHost _motion;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private System.Windows.Forms.NotifyIcon? _tray;
+    private ControlHubOverlay? _hub;
+    private TrayQuickFlyout? _trayFlyout;
     private bool _exiting;
     private bool _updating;
     private bool _started;
@@ -176,6 +178,7 @@ public partial class MainWindow : Window
         _ = _engine.StartAsync();
         DeviceNameBox.Text = _engine.DeviceName;
         AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
+        AllowRemotePowerCheck.IsChecked = _engine.AllowRemotePower;
         if (!minimized || _tray == null) Show();
     }
 
@@ -238,6 +241,7 @@ public partial class MainWindow : Window
             StopAlarm();
             Toast("已切换设备或音源，定时暂停已取消");
         }
+        _hub?.RefreshDevices();
         SyncMotion();
     }
 
@@ -298,7 +302,7 @@ public partial class MainWindow : Window
 
     private void SyncMotion()
     {
-        if (Still.IsChecked != true && !_mini && SettingsSheet.Visibility != Visibility.Visible)
+        if (Still.IsChecked != true && !_mini && SettingsSheet.Visibility != Visibility.Visible && HubHost.Visibility != Visibility.Visible)
             _motion.RegisterFrameListener(Animate);
         else
             _motion.UnregisterFrameListener(Animate);
@@ -375,9 +379,9 @@ public partial class MainWindow : Window
         bool narrow = width < 686;
         Header.Margin = new Thickness(narrow ? 16 : 30, 0, 10, 0);
         Header.Height = _mini ? 38 : narrow ? 52 : 68;
-        SceneName.Visibility = SceneCaret.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        SceneName.Visibility = SceneCaret.Visibility = HubLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         Divider.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        Brand.Visibility = SceneBtn.Visibility = Options.Visibility = MaxBtn.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        Brand.Visibility = HubBtn.Visibility = SceneBtn.Visibility = Options.Visibility = MaxBtn.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         Drawer.Width = Math.Min(392, Math.Max(280, width - 24));
         Deck.SizeDeck(width, e.NewSize.Height, _mini);
         Deck.Tick(ProtocolJson.NowMillis());
@@ -408,6 +412,28 @@ public partial class MainWindow : Window
     private async void ScanBtn_Click(object sender, RoutedEventArgs e) => await _engine.ScanNearbyDevicesAsync();
     private void OpenSettings(object sender, RoutedEventArgs e) => ShowPanel(Preferences, "设置");
     private void ShowScenes(object sender, RoutedEventArgs e) => ShowPanel(ScenePanel, "风景与声景");
+    private void OpenControlHub(object sender, RoutedEventArgs e) => OpenControlHubFor(_selectedId);
+
+    internal void OpenControlHubFor(string? targetDeviceId = null)
+    {
+        if (_mini) ToggleMini(this, new RoutedEventArgs());
+        if (_focus) ToggleFocus(this, new RoutedEventArgs());
+        SettingsSheet.Visibility = Visibility.Collapsed;
+        if (_hub == null)
+        {
+            _hub = new ControlHubOverlay(_engine, CloseControlHub, Toast);
+            HubHost.Content = _hub;
+        }
+        HubHost.Visibility = Visibility.Visible;
+        _hub.Open(targetDeviceId ?? _selectedId);
+        SyncMotion();
+    }
+
+    private void CloseControlHub()
+    {
+        HubHost.Visibility = Visibility.Collapsed;
+        SyncMotion();
+    }
     private void SetStill(object sender, RoutedEventArgs e) => SyncMotion();
     private void AdjustVolume(object sender, RoutedPropertyChangedEventArgs<double> e) => _ambience.Volume = e.NewValue;
     private void ShowPanel(FrameworkElement panel, string title)
@@ -564,12 +590,22 @@ public partial class MainWindow : Window
     private void OnShortcut(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && Deck.Sailing) { Deck.CancelSeek(); e.Handled = true; return; }
+        if (HubHost.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape || (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control))
+            {
+                _hub?.Close();
+                e.Handled = true;
+            }
+            return;
+        }
         if (SettingsSheet.IsVisible)
         {
             if (e.Key == Key.Escape) { CloseSettings(sender, e); e.Handled = true; }
             return;
         }
-        if (e.Key == Key.Escape && _focus || e.Key == Key.F11) ToggleFocus(sender, e);
+        if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control) OpenControlHub(sender, e);
+        else if (e.Key == Key.Escape && _focus || e.Key == Key.F11) ToggleFocus(sender, e);
         else if (e.Key == Key.M && Keyboard.Modifiers == ModifierKeys.Control || e.Key == Key.Escape && _mini) ToggleMini(sender, e);
         else if (e.Key == Key.Space && e.OriginalSource is not Button) Deck.PlayPause();
         else if (e.Key is Key.Left or Key.Right && e.OriginalSource is not Slider) Deck.Jump(e.Key == Key.Left ? -15 : 15);
@@ -600,6 +636,14 @@ public partial class MainWindow : Window
         SettingsStatus.Text = ok ? "已更新启动设置" : "无法修改启动设置";
     }
 
+    private void ToggleRemotePower(object sender, RoutedEventArgs e)
+    {
+        var allowed = AllowRemotePowerCheck.IsChecked == true;
+        var ok = _engine.SaveAllowRemotePower(allowed);
+        AllowRemotePowerCheck.IsChecked = _engine.AllowRemotePower;
+        SettingsStatus.Text = ok ? (allowed ? "已允许远程控制睡眠/重启/关机" : "已禁止远程控制睡眠/重启/关机") : "无法保存权限设置";
+    }
+
     private async void ConnectIp(object sender, RoutedEventArgs e)
     {
         if (!ConnectIpBtn.IsEnabled) return;
@@ -625,12 +669,32 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ToggleTrayFlyout()
+    {
+        _trayFlyout ??= new TrayQuickFlyout(
+            _engine,
+            onOpenMain: RestoreWindow,
+            onOpenHub: devId =>
+            {
+                RestoreWindow();
+                OpenControlHubFor(devId);
+            },
+            onExit: () =>
+            {
+                _exiting = true;
+                System.Windows.Application.Current.Shutdown();
+            });
+        _trayFlyout.ToggleNearTray();
+    }
+
     private void CreateTray()
     {
         try
         {
             var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.Items.Add("打开声屿", null, (_, _) => RestoreWindow());
+            menu.Items.Add("快捷控制浮窗", null, (_, _) => ToggleTrayFlyout());
+            menu.Items.Add("打开聚合中控台", null, (_, _) => { RestoreWindow(); OpenControlHubFor(_selectedId); });
+            menu.Items.Add("打开声屿主窗口", null, (_, _) => RestoreWindow());
             menu.Items.Add("扫描附近设备", null, (_, _) => _ = _engine.ScanNearbyDevicesAsync());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("退出程序", null, (_, _) =>
@@ -640,12 +704,24 @@ public partial class MainWindow : Window
             });
             _tray = new System.Windows.Forms.NotifyIcon
             {
-                Text = "声屿 · 局域网媒体控制",
+                Text = "声屿 · 左键快捷控制 / 右键菜单",
                 Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application,
                 ContextMenuStrip = menu,
                 Visible = true
             };
-            _tray.DoubleClick += (_, _) => RestoreWindow();
+            _tray.MouseClick += (_, args) =>
+            {
+                if (args.Button == System.Windows.Forms.MouseButtons.Left)
+                    Dispatcher.BeginInvoke(ToggleTrayFlyout);
+            };
+            _tray.DoubleClick += (_, _) =>
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _trayFlyout?.HideFlyout();
+                    RestoreWindow();
+                });
+            };
         }
         catch { _tray = null; }
     }
@@ -677,6 +753,8 @@ public partial class MainWindow : Window
         _alarm.Stop(); _controls.Stop(); _dismiss.Stop();
         _clock.Stop();
         _motion.Dispose();
+        _hub?.Close();
+        try { _trayFlyout?.Close(); } catch { }
         _tray?.Dispose();
         _engine.StateUpdated -= QueueRefresh;
         _engine.Dispose();

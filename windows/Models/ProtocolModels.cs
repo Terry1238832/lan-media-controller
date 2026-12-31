@@ -97,6 +97,7 @@ public sealed class CommandPacket
 public sealed class DeviceAnnouncement
 {
     public int V { get; set; } = 3;
+    public int? ProtocolRev { get; set; }
     public bool Announce { get; set; }
     public string DeviceId { get; set; } = "";
     public string Alias { get; set; } = "";
@@ -106,6 +107,7 @@ public sealed class DeviceAnnouncement
     public string Subnet { get; set; } = "";
     public int Port { get; set; } = 53318;
     public long Ts { get; set; }
+    public List<string>? Capabilities { get; set; }
     public PlayerState Player { get; set; } = new();
     public List<PlayerState>? Sources { get; set; }
     public List<CommandPacket>? PendingCommands { get; set; }
@@ -122,12 +124,15 @@ public sealed class DeviceRecord
     public int Port { get; set; } = 53318;
     public long LastSeen { get; set; }
     public long LastPacketTs { get; set; }
+    public int ProtocolRev { get; set; } = 3;
+    public List<string> Capabilities { get; set; } = new();
 
     public DeviceRecord Snapshot()
     {
         var copy = (DeviceRecord)MemberwiseClone();
         copy.Player = Player.Clone();
         copy.Sources = Sources.Select(source => source.Clone()).ToList();
+        copy.Capabilities = new List<string>(Capabilities);
         return copy;
     }
 
@@ -139,4 +144,92 @@ public sealed class AppConfig
 {
     public string DeviceId { get; set; } = "";
     public string DeviceName { get; set; } = "";
+    public bool AllowRemotePower { get; set; } = true;
+}
+
+public sealed class LeaseRequest
+{
+    public string ClientId { get; set; } = "";
+    public List<string> Topics { get; set; } = new();
+    public int TtlMs { get; set; } = 8000;
+}
+
+public sealed class LeaseResponse
+{
+    public bool Ok { get; set; } = true;
+    public List<string> ActiveTopics { get; set; } = new();
+    public int TtlMs { get; set; } = 8000;
+}
+
+public sealed class AudioDeviceInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "output";
+    public bool IsDefault { get; set; }
+}
+
+public sealed class AudioSessionInfo
+{
+    public string Id { get; set; } = "";
+    public int Pid { get; set; }
+    public string Name { get; set; } = "";
+    public double Volume { get; set; } = 1.0;
+    public bool Muted { get; set; }
+    public bool Active { get; set; }
+}
+
+public sealed class AudioSnapshot
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public bool Supported { get; set; } = true;
+    public bool SupportsAppMixer { get; set; }
+    public string Note { get; set; } = "";
+    public double MasterVolume { get; set; }
+    public bool MasterMuted { get; set; }
+    public List<AudioDeviceInfo> Devices { get; set; } = new();
+    public List<AudioSessionInfo> Sessions { get; set; } = new();
+    public long UpdatedAt { get; set; } = ProtocolJson.NowMillis();
+}
+
+public sealed class AudioActionRequest
+{
+    public string Action { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string SessionId { get; set; } = "";
+    public double Value { get; set; }
+    public bool Muted { get; set; }
+}
+
+public sealed class DisplayInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public double Brightness { get; set; } = 1.0;
+    public bool SupportsBrightness { get; set; }
+    public bool IsPrimary { get; set; }
+}
+
+public sealed class DisplayPowerSnapshot
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public bool Supported { get; set; } = true;
+    public bool AllowRemotePower { get; set; } = true;
+    public bool KeepAwake { get; set; }
+    public string PendingPowerAction { get; set; } = "";
+    public int PendingPowerRemainingSec { get; set; }
+    public string Note { get; set; } = "";
+    public List<DisplayInfo> Displays { get; set; } = new();
+    public long UpdatedAt { get; set; } = ProtocolJson.NowMillis();
+}
+
+public sealed class DisplayPowerActionRequest
+{
+    public string Action { get; set; } = "";
+    public string DisplayId { get; set; } = "";
+    public double Value { get; set; }
+    public bool Enabled { get; set; }
+    public int DelaySec { get; set; } = 5;
 }

@@ -127,6 +127,12 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right"
                         WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button x:Name="HubBtn" ToolTip="打开聚合中控台：音量混音、屏幕与电源 (Ctrl+K)" Click="OpenControlHub" Padding="10,8" Margin="0,0,4,0" AutomationProperties.Name="聚合中控台">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE9E9;" FontSize="15" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="#FFB46D"/>
+                        <TextBlock x:Name="HubLabel" Text="中控台" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
                 <Button x:Name="SceneBtn" ToolTip="切换风景与本地声景" Click="ShowScenes" Padding="10,8" AutomationProperties.Name="切换风景与声景">
                     <StackPanel Orientation="Horizontal">
                         <Path Stroke="White" StrokeThickness="1.5" StrokeLineJoin="Round"
@@ -170,6 +176,8 @@
                         </DockPanel>
                         <CheckBox x:Name="AutoStartCheck" Content="登录 Windows 后自动在托盘运行" VerticalContentAlignment="Center"
                                   Foreground="#FAF9FC" Click="ToggleAutoStart"/>
+                        <CheckBox x:Name="AllowRemotePowerCheck" Content="允许局域网设备远程控制本机睡眠/重启/关机" Margin="0,10,0,0" VerticalContentAlignment="Center"
+                                  Foreground="#FAF9FC" Click="ToggleRemotePower"/>
                         <TextBlock x:Name="SettingsStatus" Foreground="#F5C592" Margin="0,8,0,0" MinHeight="19" FontSize="13"/>
                         <Border Height="1" Background="#303C52" Margin="0,4,0,18"/>
 
@@ -265,5 +273,6 @@
                 </DockPanel>
             </Border>
         </Grid>
+        <ContentControl x:Name="HubHost" Visibility="Collapsed" WindowChrome.IsHitTestVisibleInChrome="True"/>
     </Grid>
 </Window>

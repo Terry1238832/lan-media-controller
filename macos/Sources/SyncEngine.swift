@@ -16,9 +16,11 @@ final class SyncEngine: ObservableObject {
     @Published var nearbyPeers: [DeviceRecord] = []
     @Published var isScanning: Bool = false
     @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
+    @Published var allowRemotePower: Bool = true
     @Published var uiTick: Int64 = nowMillis()
 
     let deviceId: String
+    static let localCapabilities: [String] = ["media", "audio", "display", "power"]
 
     private var localSubnet: String = ""
     private var resolvedRealSSID: String = ""
@@ -26,6 +28,9 @@ final class SyncEngine: ObservableObject {
     private var httpPort: Int = Int(SyncEngine.defaultPort)
 
     private let mediaController = MacMediaController()
+    private let leaseManager = ControlLeaseManager()
+    private let audioController = MacAudioController()
+    private let displayPowerController = MacDisplayPowerController()
     // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
     private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macudprecv", qos: .utility)
     private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.machttp", qos: .userInitiated)
@@ -75,6 +80,10 @@ final class SyncEngine: ObservableObject {
         } else {
             self.deviceName = Host.current().localizedName ?? "Mac"
         }
+
+        let remotePower = defaults.object(forKey: "lmc_v4_allow_remote_power") as? Bool ?? true
+        self.allowRemotePower = remotePower
+        self.displayPowerController.allowRemotePower = remotePower
     }
 
     func start() {
@@ -130,6 +139,7 @@ final class SyncEngine: ObservableObject {
     func stop() {
         heartbeatTimer?.invalidate()
         uiTickerTimer?.invalidate()
+        displayPowerController.stop()
         mediaController.stop()
         httpListener?.cancel()
         udpRunning = false
@@ -137,6 +147,12 @@ final class SyncEngine: ObservableObject {
             Darwin.close(udpSocket)
             udpSocket = -1
         }
+    }
+
+    func setAllowRemotePower(_ allowed: Bool) {
+        allowRemotePower = allowed
+        displayPowerController.allowRemotePower = allowed
+        UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_power")
     }
 
     func setAutoStart(_ enabled: Bool) {
@@ -248,11 +264,21 @@ final class SyncEngine: ObservableObject {
 
     private func onHeartbeatTick() {
         tickCounter += 1
+        leaseManager.pruneExpired()
         if tickCounter % 12 == 0 { refreshNetworkInfo() }
         pruneStalePeers()
-        syncAllKnownPeers()
-        if tickCounter % 3 == 0 { sendUdpAnnouncement(announce: false) }
-        if tickCounter % 16 == 0 { scanNearbyDevices() }
+
+        let hasPeers = !peersById.isEmpty
+        let hasPlaying = localPlayer.isPlaying || peersById.values.contains { $0.player.isPlaying || $0.sources.contains(where: \.isPlaying) }
+        let hasLeases = leaseManager.hasAnyLease()
+
+        if hasPeers && (hasPlaying || hasLeases || tickCounter % 2 == 0) {
+            syncAllKnownPeers()
+        }
+        let announceStride = (hasPeers || hasLeases) ? 4 : 8
+        if tickCounter % announceStride == 0 { sendUdpAnnouncement(announce: false) }
+        let sweepStride = hasPeers ? 20 : 30
+        if tickCounter % sweepStride == 0 { scanNearbyDevices() }
     }
 
     private func syncAllKnownPeers() {
@@ -274,6 +300,7 @@ final class SyncEngine: ObservableObject {
         }
         return DeviceAnnouncement(
             v: 3,
+            protocolRev: 4,
             announce: announce,
             deviceId: deviceId,
             alias: deviceName,
@@ -283,6 +310,7 @@ final class SyncEngine: ObservableObject {
             subnet: localSubnet,
             port: httpPort,
             ts: nowMillis(),
+            capabilities: Self.localCapabilities,
             player: localPlayer,
             sources: localSources.isEmpty ? nil : localSources,
             pendingCommands: pending
@@ -539,10 +567,13 @@ final class SyncEngine: ObservableObject {
                 let headerLines = headerPart.split(separator: "\r\n")
                 let requestLine = headerLines.first.map(String.init) ?? ""
                 var expectedLen = 0
-                for line in headerLines {
-                    let lower = line.lowercased()
-                    if lower.hasPrefix("content-length:") {
-                        expectedLen = Int(lower.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+                var headers: [String: String] = [:]
+                for line in headerLines.dropFirst() {
+                    if let colon = line.firstIndex(of: ":") {
+                        let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        headers[k] = v
+                        if k == "content-length" { expectedLen = Int(v) ?? 0 }
                     }
                 }
                 if expectedLen > 0 && bodyStr.utf8.count < expectedLen && !isComplete && error == nil {
@@ -563,20 +594,32 @@ final class SyncEngine: ObservableObject {
                     }
                 }
 
+                let parts = requestLine.split(separator: " ")
+                let method = parts.first.map { String($0).uppercased() } ?? "GET"
+                let path = parts.count > 1 ? String(parts[1]) : "/"
                 let bodyData = bodyStr.data(using: .utf8) ?? Data()
+
                 Task { @MainActor [weak self] in
                     guard let self else { conn.cancel(); return }
-                    var callerId: String? = nil
-                    if requestLine.contains("/api/lmc/v1/command") {
-                        if let cmd = try? JSONDecoder().decode(CommandPacket.self, from: bodyData) {
-                            self.executeIncomingCommand(cmd)
+                    let statusCode: Int
+                    let respBody: Data
+                    if path.lowercased().hasPrefix("/api/lmc/v2/") {
+                        (statusCode, respBody) = await self.handleV2HTTP(method: method, path: path, headers: headers, bodyData: bodyData, remoteIP: remoteIP)
+                    } else {
+                        var callerId: String? = nil
+                        if requestLine.contains("/api/lmc/v1/command") {
+                            if let cmd = try? JSONDecoder().decode(CommandPacket.self, from: bodyData) {
+                                self.executeIncomingCommand(cmd)
+                            }
+                        } else if requestLine.contains("/api/lmc/v1/register") {
+                            callerId = self.ingestAnnouncement(data: bodyData, senderIP: remoteIP, replyIfAnnounce: false)
                         }
-                    } else if requestLine.contains("/api/lmc/v1/register") {
-                        callerId = self.ingestAnnouncement(data: bodyData, senderIP: remoteIP, replyIfAnnounce: false)
+                        let respObj = self.buildSelfAnnouncement(announce: false, forPeerId: callerId)
+                        statusCode = 200
+                        respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
                     }
-                    let respObj = self.buildSelfAnnouncement(announce: false, forPeerId: callerId)
-                    let respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
-                    let respHeader = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
+                    let statusText = statusCode == 200 ? "OK" : (statusCode == 403 ? "Forbidden" : (statusCode == 404 ? "Not Found" : "Error"))
+                    let respHeader = "HTTP/1.1 \(statusCode) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
                     var full = Data(respHeader.utf8)
                     full.append(respBody)
                     conn.send(content: full, completion: .contentProcessed { _ in conn.cancel() })
@@ -588,6 +631,137 @@ final class SyncEngine: ObservableObject {
             }
             conn.cancel()
         }
+    }
+
+    // MARK: - Protocol v4 Control Routes & Client RPCs
+
+    private func handleV2HTTP(method: String, path: String, headers: [String: String], bodyData: Data, remoteIP: String) async -> (Int, Data) {
+        if !LanGuard.isPrivateLanAddress(remoteIP) {
+            return (403, Data("{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}".utf8))
+        }
+        if !LanGuard.hasValidClientHeader(headers) {
+            return (403, Data("{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}".utf8))
+        }
+        let route = path.split(separator: "?").first.map(String.init)?.lowercased() ?? ""
+        switch (method, route) {
+        case ("POST", "/api/lmc/v2/lease"):
+            let req = (try? JSONDecoder().decode(LeaseRequest.self, from: bodyData)) ?? LeaseRequest()
+            let resp = leaseManager.renew(clientId: req.clientId, topics: req.topics, ttlMs: req.ttlMs)
+            return (200, (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8))
+        case ("DELETE", "/api/lmc/v2/lease"):
+            let req = (try? JSONDecoder().decode(LeaseRequest.self, from: bodyData)) ?? LeaseRequest()
+            let resp = leaseManager.release(clientId: req.clientId)
+            return (200, (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8))
+        case ("GET", "/api/lmc/v2/audio"):
+            let audioCtrl = self.audioController
+            let snap = await Task.detached(priority: .userInitiated) { audioCtrl.getSnapshot() }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/audio/action"):
+            let req = (try? JSONDecoder().decode(AudioActionRequest.self, from: bodyData)) ?? AudioActionRequest(action: "")
+            let audioCtrl = self.audioController
+            let snap = await Task.detached(priority: .userInitiated) { audioCtrl.executeAction(req) }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("GET", "/api/lmc/v2/display"):
+            let dispCtrl = self.displayPowerController
+            let snap = await Task.detached(priority: .userInitiated) { dispCtrl.getSnapshot() }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/display/action"):
+            let req = (try? JSONDecoder().decode(DisplayPowerActionRequest.self, from: bodyData)) ?? DisplayPowerActionRequest(action: "")
+            let dispCtrl = self.displayPowerController
+            let snap = await Task.detached(priority: .userInitiated) { dispCtrl.executeAction(req, isRemote: true) }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        default:
+            return (404, Data("{\"ok\":false,\"error\":\"未知控制接口\"}".utf8))
+        }
+    }
+
+    private func sendV2Request<Req: Encodable, Res: Decodable>(method: String, ip: String, port: Int, path: String, payload: Req? = nil) async -> Res? {
+        guard let url = URL(string: "http://\(ip):\(port)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(ControlProtocol.clientHeaderValue, forHTTPHeaderField: ControlProtocol.clientHeaderName)
+        if let payload {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONEncoder().encode(payload)
+        }
+        do {
+            let (data, _) = try await syncSession.data(for: req)
+            return try? JSONDecoder().decode(Res.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func renewLease(targetDeviceId: String, topics: [String]) async {
+        if targetDeviceId == deviceId {
+            _ = leaseManager.renew(clientId: deviceId, topics: topics)
+            return
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let _: LeaseResponse? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId, topics: topics))
+    }
+
+    func releaseLease(targetDeviceId: String) async {
+        if targetDeviceId == deviceId {
+            _ = leaseManager.release(clientId: deviceId)
+            return
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId))
+    }
+
+    func fetchAudioSnapshot(targetDeviceId: String) async -> AudioSnapshot {
+        if targetDeviceId == deviceId {
+            let ctrl = self.audioController
+            return await Task.detached(priority: .userInitiated) { ctrl.getSnapshot() }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return AudioSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: AudioSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/audio", payload: Optional<LeaseRequest>.none)
+        return res ?? AudioSnapshot(ok: false, error: "该设备暂不支持音频中控（请更新至 5.0）", supported: false)
+    }
+
+    func sendAudioAction(targetDeviceId: String, action: AudioActionRequest) async -> AudioSnapshot {
+        if targetDeviceId == deviceId {
+            let ctrl = self.audioController
+            return await Task.detached(priority: .userInitiated) { ctrl.executeAction(action) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return AudioSnapshot(ok: false, error: "设备离线", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: AudioSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/audio/action", payload: action)
+        return res ?? AudioSnapshot(ok: false, error: "音频指令发送失败", supported: false)
+    }
+
+    func fetchDisplaySnapshot(targetDeviceId: String) async -> DisplayPowerSnapshot {
+        if targetDeviceId == deviceId {
+            let ctrl = self.displayPowerController
+            return await Task.detached(priority: .userInitiated) { ctrl.getSnapshot() }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return DisplayPowerSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: DisplayPowerSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/display", payload: Optional<LeaseRequest>.none)
+        return res ?? DisplayPowerSnapshot(ok: false, error: "该设备暂不支持屏幕与电源控制（请更新至 5.0）", supported: false)
+    }
+
+    func sendDisplayAction(targetDeviceId: String, action: DisplayPowerActionRequest) async -> DisplayPowerSnapshot {
+        if targetDeviceId == deviceId {
+            let ctrl = self.displayPowerController
+            return await Task.detached(priority: .userInitiated) { ctrl.executeAction(action, isRemote: false) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return DisplayPowerSnapshot(ok: false, error: "设备离线", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: DisplayPowerSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/display/action", payload: action)
+        return res ?? DisplayPowerSnapshot(ok: false, error: "屏幕或电源指令发送失败", supported: false)
     }
 
     // MARK: - Unified Ingestion
@@ -659,6 +833,8 @@ final class SyncEngine: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
+                protocolRev: pkt.protocolRev ?? 3,
+                capabilities: pkt.capabilities ?? [],
                 player: anchoredPlayer,
                 sources: anchoredSources
             )
@@ -677,6 +853,8 @@ final class SyncEngine: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
+                protocolRev: pkt.protocolRev ?? 3,
+                capabilities: pkt.capabilities ?? [],
                 player: anchoredPlayer,
                 sources: anchoredSources
             )

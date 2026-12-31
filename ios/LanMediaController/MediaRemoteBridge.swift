@@ -64,6 +64,7 @@ struct IOSCommandPacket: Codable, Equatable {
 
 struct IOSDeviceAnnouncement: Codable {
     var v: Int = 3
+    var protocolRev: Int? = nil
     var announce: Bool = false
     var deviceId: String
     var alias: String
@@ -73,6 +74,7 @@ struct IOSDeviceAnnouncement: Codable {
     var subnet: String
     var port: Int
     var ts: Int64
+    var capabilities: [String]? = nil
     var player: IOSPlayerState
     var sources: [IOSPlayerState]? = nil
     var pendingCommands: [IOSCommandPacket]?
@@ -88,6 +90,8 @@ struct IOSDeviceRecord: Identifiable, Equatable {
     var port: Int
     var lastSeen: Int64
     var lastPacketTs: Int64
+    var protocolRev: Int = 3
+    var capabilities: [String] = []
     var player: IOSPlayerState
     var sources: [IOSPlayerState] = []
 }
@@ -881,6 +885,7 @@ final class MediaRemoteBridge: ObservableObject {
         }
         return IOSDeviceAnnouncement(
             v: 3,
+            protocolRev: 4,
             announce: announce,
             deviceId: deviceId,
             alias: deviceName,
@@ -890,6 +895,7 @@ final class MediaRemoteBridge: ObservableObject {
             subnet: localSubnet,
             port: httpPort,
             ts: iosNowMillis(),
+            capabilities: ["media"],
             player: localPlayer,
             pendingCommands: pending
         )
@@ -1183,6 +1189,93 @@ final class MediaRemoteBridge: ObservableObject {
         }
     }
 
+    // MARK: - Protocol v4 Control Hub Client RPCs (iOS controls remote Win/Mac hosts)
+
+    private func sendV2Request<Req: Encodable, Res: Decodable>(method: String, ip: String, port: Int, path: String, payload: Req? = nil) async -> Res? {
+        guard let url = URL(string: "http://\(ip):\(port)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(ControlProtocol.clientHeaderValue, forHTTPHeaderField: ControlProtocol.clientHeaderName)
+        if let payload {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONEncoder().encode(payload)
+        }
+        do {
+            let (data, _) = try await syncSession.data(for: req)
+            return try? JSONDecoder().decode(Res.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func renewLease(targetDeviceId: String, topics: [String]) async {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let _: LeaseResponse? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId, topics: topics))
+    }
+
+    func releaseLease(targetDeviceId: String) async {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let _: LeaseResponse? = await sendV2Request(method: "DELETE", ip: peer.ip, port: port, path: "/api/lmc/v2/lease", payload: LeaseRequest(clientId: deviceId))
+    }
+
+    func fetchAudioSnapshot(targetDeviceId: String) async -> AudioSnapshot {
+        if targetDeviceId == deviceId {
+            return AudioSnapshot(
+                ok: true,
+                error: "",
+                supported: false,
+                supportsAppMixer: false,
+                note: "iPhone 本机音量请使用侧边物理按键调节；切换到局域网 Windows 或 Mac 设备即可远程控制音量、音频设备与分应用混音。",
+                updatedAt: iosNowMillis()
+            )
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return AudioSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: AudioSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/audio", payload: Optional<LeaseRequest>.none)
+        return res ?? AudioSnapshot(ok: false, error: "该设备暂不支持音频中控（请更新至 5.0）", supported: false)
+    }
+
+    func sendAudioAction(targetDeviceId: String, action: AudioActionRequest) async -> AudioSnapshot {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return await fetchAudioSnapshot(targetDeviceId: targetDeviceId)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: AudioSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/audio/action", payload: action)
+        return res ?? AudioSnapshot(ok: false, error: "音频指令发送失败", supported: false)
+    }
+
+    func fetchDisplaySnapshot(targetDeviceId: String) async -> DisplayPowerSnapshot {
+        if targetDeviceId == deviceId {
+            return DisplayPowerSnapshot(
+                ok: true,
+                error: "",
+                supported: false,
+                allowRemotePower: false,
+                note: "iOS 系统不允许第三方 App 远程锁屏或关机；切换到局域网 Windows 或 Mac 设备即可控制亮度、息屏、防休眠、锁屏与电源。",
+                updatedAt: iosNowMillis()
+            )
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return DisplayPowerSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: DisplayPowerSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/display", payload: Optional<LeaseRequest>.none)
+        return res ?? DisplayPowerSnapshot(ok: false, error: "该设备暂不支持屏幕与电源控制（请更新至 5.0）", supported: false)
+    }
+
+    func sendDisplayAction(targetDeviceId: String, action: DisplayPowerActionRequest) async -> DisplayPowerSnapshot {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return await fetchDisplaySnapshot(targetDeviceId: targetDeviceId)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: DisplayPowerSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/display/action", payload: action)
+        return res ?? DisplayPowerSnapshot(ok: false, error: "屏幕或电源指令发送失败", supported: false)
+    }
+
     // MARK: - Unified Ingestion
 
     private func findPreviousSource(_ incoming: IOSPlayerState, in existing: IOSDeviceRecord?) -> IOSPlayerState? {
@@ -1254,6 +1347,8 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
+                protocolRev: pkt.protocolRev ?? 3,
+                capabilities: pkt.capabilities ?? [],
                 player: anchoredPlayer,
                 sources: anchoredSources
             )
@@ -1272,6 +1367,8 @@ final class MediaRemoteBridge: ObservableObject {
                 port: effPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
+                protocolRev: pkt.protocolRev ?? 3,
+                capabilities: pkt.capabilities ?? [],
                 player: anchoredPlayer,
                 sources: anchoredSources
             )

@@ -47,6 +47,8 @@ struct SoundIsle: View {
     @State private var choosingScene = false
     #endif
     @State private var settings = false
+    @State private var controlHub = false
+    @State private var hubTargetDevice = ""
     @State private var focus = false
     @State private var sleep: Task<Void, Never>?
     @State private var deadline: Date?
@@ -112,7 +114,7 @@ struct SoundIsle: View {
                 Color.night
                     .frame(width: w, height: h)
                     .overlay(alignment: .top) {
-                        Coast(scene: scene, ratio: ratio, animated: active && !still && !reduceMotion && !settings,
+                        Coast(scene: scene, ratio: ratio, animated: active && !still && !reduceMotion && !settings && !controlHub,
                               seekable: duration > 0, focus: focus, seek: scrub)
                             .frame(width: w, height: skyHeight).offset(y: -top)
                     }
@@ -187,6 +189,19 @@ struct SoundIsle: View {
             IsleSettings(engine: engine, audio: audio, still: $still)
                 .preferredColorScheme(.dark).tint(scene.tint)
         }
+        .sheet(isPresented: $controlHub) {
+            ControlHubSheet(engine: engine, initialDeviceId: hubTargetDevice)
+                .preferredColorScheme(.dark).tint(scene.tint)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("SoundIsleOpenControlHub"))) { note in
+            if let devId = note.object as? String {
+                hubTargetDevice = devId
+            } else {
+                hubTargetDevice = target?.id ?? engine.deviceId
+            }
+            settings = false
+            controlHub = true
+        }
         .alert("无法播放声景", isPresented: $audio.failed) { Button("好") {} }
     }
 
@@ -204,6 +219,24 @@ struct SoundIsle: View {
                 .shadow(color: .night.opacity(0.55), radius: 6)
             Spacer()
             if compact { deviceMenu; options }
+            Button {
+                hubTargetDevice = target?.id ?? engine.deviceId
+                controlHub = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 16, weight: .semibold)).foregroundStyle(scene.tint)
+                    if !compact {
+                        Text("中控台").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, compact ? 10 : 11)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .shadow(color: .night.opacity(0.55), radius: 6)
+            .accessibilityLabel("聚合中控台")
+            .help("打开聚合中控台：音量混音、屏幕亮度与电源控制")
+            .padding(.trailing, 4)
             #if os(iOS)
             // Keep the trigger in the scene. A lifted menu preview can leave a
             // rectangular shadow around its entire hit area after dismissal.
@@ -480,6 +513,7 @@ private struct IsleSettings: View {
                     }
                     #if os(macOS)
                     Toggle("登录时启动", isOn: Binding(get: { engine.autoStartEnabled }, set: { engine.setAutoStart($0) }))
+                    Toggle("允许局域网设备远程睡眠/重启/关机", isOn: Binding(get: { engine.allowRemotePower }, set: { engine.setAllowRemotePower($0) }))
                     #endif
                 }
                 Section("局域网 · \(engine.displayedLanName)") {

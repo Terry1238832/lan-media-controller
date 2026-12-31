@@ -70,6 +70,7 @@ struct CommandPacket: Codable, Equatable {
 
 struct DeviceAnnouncement: Codable {
     var v: Int = 3
+    var protocolRev: Int? = nil
     var announce: Bool = false
     var deviceId: String
     var alias: String
@@ -79,6 +80,7 @@ struct DeviceAnnouncement: Codable {
     var subnet: String
     var port: Int
     var ts: Int64
+    var capabilities: [String]? = nil
     var player: PlayerState
     var sources: [PlayerState]? = nil
     var pendingCommands: [CommandPacket]? = nil
@@ -94,6 +96,8 @@ struct DeviceRecord: Identifiable, Equatable {
     var port: Int
     var lastSeen: Int64
     var lastPacketTs: Int64
+    var protocolRev: Int = 3
+    var capabilities: [String] = []
     var player: PlayerState
     var sources: [PlayerState] = []
 }

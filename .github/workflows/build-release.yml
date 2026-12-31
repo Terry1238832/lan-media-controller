@@ -11,7 +11,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-macos:
@@ -47,12 +47,12 @@ jobs:
 
           swiftc -O -parse-as-library -swift-version 5 \
             -sdk "$SDK_PATH" -target arm64-apple-macos13.0 \
-            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
             "${SWIFT_FILES[@]}" -o build/macos/LanMediaController-arm64
 
           swiftc -O -parse-as-library -swift-version 5 \
             -sdk "$SDK_PATH" -target x86_64-apple-macos13.0 \
-            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
             "${SWIFT_FILES[@]}" -o build/macos/LanMediaController-x86_64
 
           lipo -create \
@@ -100,20 +100,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v4.0.0-macOS.dmg
+            dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v4.0.0-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v4.0.0-macOS.dmg
+          ls -lh dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v4.0.0-macOS.dmg
+          path: dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
 
       - name: Render native macOS preview
         if: inputs.previews
@@ -121,7 +121,9 @@ jobs:
         run: |
           set -euo pipefail
           app=build/macos/LanMediaController.app
-          swiftc -D ISLE_PREVIEW -parse-as-library -swift-version 5 macos/Sources/*.swift shared/*.swift \
+          swiftc -D ISLE_PREVIEW -parse-as-library -swift-version 5 \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
+            macos/Sources/*.swift shared/*.swift \
             -o "$app/Contents/MacOS/LanMediaController"
           codesign --force --deep --sign - "$app"
           ISLE_RESULT="$PWD/mac.png" "$app/Contents/MacOS/LanMediaController" -ApplePersistenceIgnoreState YES &
@@ -166,7 +168,7 @@ jobs:
           for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
             test -s "Payload/LanMediaController.app/$f"
           done
-          zip -qry dist/LanMediaController-v4.0.0-iOS-Unsigned.ipa Payload
+          zip -qry dist/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa Payload
           unzip -tq dist/*.ipa
 
       - uses: actions/upload-artifact@v4
@@ -221,14 +223,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v4.0.0-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v4.0.0-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v4.0.0-Windows-Portable.exe
+          path: dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -253,7 +255,7 @@ jobs:
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon
           mkdir -p dist
-          apk=dist/LanMediaController-v4.0.0-Android-Unsigned.apk
+          apk=dist/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
@@ -288,3 +290,55 @@ jobs:
         with:
           name: preview-android
           path: checks/
+
+  publish-release:
+    name: Publish GitHub Pre-release v5.0.0-alpha.1
+    needs: [build-macos, build-ios, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform builds
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update Pre-release v5.0.0-alpha.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets/
+          TAG="v5.0.0-alpha.1"
+          cat <<'EOF' > /tmp/release_notes.md
+          ## 声屿 Sound Isle v5.0.0-alpha.1（Phase 1：聚合中控台 + 桌面快捷浮窗 + 超低占用按需调度）
+
+          在保留声屿 4.0 全景海岸体验与四端媒体控台的基础上，上线 **Phase 1 聚合中控底座与快捷控台**：
+          - **超低占用按需租约调度（Protocol v4）**：新增 `LeaseManager`（8 秒自动过期回收）与自适应退避心跳（无对端无租约时静默降频），打开中控台自动挂起海岸渲染动画，关闭立即释放采集资源；全线 `/api/lmc/v2/*` 接口实施私网 IP 校验 + 防浏览器 CSRF 请求头护栏；
+          - **桌面端一键快捷浮窗**：
+            - **macOS**：左键点击顶部菜单栏图标弹出原生 `NSPopover` 快捷控制浮窗（切设备、播控、主音量、息屏/唤醒/防休眠/锁屏、直达完整中控台），右键保留经典菜单，支持 `Cmd+K`；
+            - **Windows**：左键点击右下角系统托盘图标在任务栏上方弹出同款无边框快捷控制浮窗（点外部或 `Esc` 自动收起并释放租约），右键保留托盘菜单，支持 `Ctrl+K`；
+          - **音频中控与分应用混音**：Windows 原生 CoreAudio 支持主音量/静音、输出设备一键切换与**分应用独立音量混音**；macOS 原生 CoreAudio 支持主音量/静音、输出设备切换及运行中的 Apple Music / Spotify / VLC 独立音量；Android / iOS 手机端可远程控制电脑全套音频与混音（Android 兼本机媒体音量）；
+          - **屏幕亮度与安全电源控制**：多显示器亮度调节（Win 内置 WMI + 外接 DDC/CI；Mac 内置屏幕）、息屏/唤醒、防休眠常亮、锁屏，以及带**二次确认 + 5 秒可随时撤回倒计时 + 本机总开关**的睡眠/重启/关机控制；
+          - **精细交互打磨**：所有按钮可见圆角即精确点击热区（不卡手、无死区）、滑块支持点轨直达与防回弹锁定，每个功能卡配有清晰具体的中文说明与悬停提示。
+          EOF
+          sed -i 's/^          //' /tmp/release_notes.md
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.1 (Phase 1：聚合中控台 + 桌面快捷浮窗)" --notes-file /tmp/release_notes.md --prerelease
+            gh release upload "$TAG" \
+              release-assets/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.1-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk \
+              --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" \
+              release-assets/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.1-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk \
+              --repo "${{ github.repository }}" \
+              --title "v5.0.0-alpha.1 (Phase 1：聚合中控台 + 桌面快捷浮窗)" \
+              --notes-file /tmp/release_notes.md \
+              --prerelease
+          fi

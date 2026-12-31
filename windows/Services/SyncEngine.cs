@@ -21,9 +21,19 @@ public sealed class SyncEngine : IDisposable
     public const string MulticastGroup = "224.0.0.167";
 
     private readonly WindowsMediaController _media = new();
+    private readonly LeaseManager _leases = new();
+    private readonly WindowsAudioService _audio = new();
+    private readonly WindowsDisplayPowerService _displayPower = new();
     private readonly HttpClient _scanClient;
     private readonly HttpClient _syncClient;
     private readonly object _stateLock = new();
+
+    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power" };
+
+    public LeaseManager Leases => _leases;
+    public WindowsAudioService Audio => _audio;
+    public WindowsDisplayPowerService DisplayPower => _displayPower;
+    public bool AllowRemotePower => _displayPower.AllowRemotePower;
 
     private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
     private readonly Dictionary<string, List<CommandPacket>> _pendingOutgoingCmds = new();
@@ -83,6 +93,7 @@ public sealed class SyncEngine : IDisposable
                 {
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceId)) DeviceId = cfg.DeviceId.Trim();
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceName)) DeviceName = cfg.DeviceName.Trim();
+                    _displayPower.AllowRemotePower = cfg.AllowRemotePower;
                 }
             }
         }
@@ -102,7 +113,12 @@ public sealed class SyncEngine : IDisposable
         {
             var dir = Path.GetDirectoryName(ConfigPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var json = JsonSerializer.Serialize(new AppConfig { DeviceId = DeviceId, DeviceName = DeviceName }, ProtocolJson.Options);
+            var json = JsonSerializer.Serialize(new AppConfig
+            {
+                DeviceId = DeviceId,
+                DeviceName = DeviceName,
+                AllowRemotePower = _displayPower.AllowRemotePower
+            }, ProtocolJson.Options);
             File.WriteAllText(ConfigPath, json, Encoding.UTF8);
             return true;
         }
@@ -152,6 +168,21 @@ public sealed class SyncEngine : IDisposable
         return true;
     }
 
+    public bool SaveAllowRemotePower(bool allowed)
+    {
+        lock (_stateLock)
+        {
+            var prev = _displayPower.AllowRemotePower;
+            _displayPower.AllowRemotePower = allowed;
+            if (!SaveConfig())
+            {
+                _displayPower.AllowRemotePower = prev;
+                return false;
+            }
+        }
+        return true;
+    }
+
     public List<DeviceRecord> GetNearbyPeersSnapshot()
     {
         lock (_stateLock)
@@ -170,6 +201,8 @@ public sealed class SyncEngine : IDisposable
             return new DeviceRecord
             {
                 DeviceId = DeviceId, Alias = DeviceName, Platform = "windows",
+                ProtocolRev = 4,
+                Capabilities = new List<string>(LocalCapabilities),
                 Player = LocalPlayer.Clone(), Sources = LocalSources.Select(s => s.Clone()).ToList()
             };
         }
@@ -316,18 +349,29 @@ public sealed class SyncEngine : IDisposable
     private void OnHeartbeat()
     {
         _tickCount++;
+        _leases.PruneExpired();
         if (_tickCount % 12 == 0) RefreshNetworkInfo();
         PruneStalePeers();
 
-        // Direct HTTP live state exchange with every discovered nearby device (every 1.5s)
-        _ = SyncAllKnownPeersAsync();
+        bool hasPeers;
+        bool hasMediaPlaying;
+        lock (_stateLock)
+        {
+            hasPeers = _nearbyPeers.Count > 0;
+            hasMediaPlaying = LocalPlayer.IsPlaying || _nearbyPeers.Values.Any(p => p.Player.IsPlaying || p.Sources.Any(s => s.IsPlaying));
+        }
+        bool hasLeases = _leases.HasAnyLease();
 
-        // Gentle multicast keep-alive every 4.5s
-        if (_tickCount % 3 == 0)
+        // Adaptive backoff: 1.5s when active/playing/leased; 3s when idle peers exist; silent backoff when alone.
+        if (hasPeers && (hasMediaPlaying || hasLeases || _tickCount % 2 == 0))
+            _ = SyncAllKnownPeersAsync();
+
+        int announceStride = (hasPeers || hasLeases) ? 4 : 8; // 6s active, 12s deep idle
+        if (_tickCount % announceStride == 0)
             SendUdpAnnouncement(announce: false);
 
-        // Background /24 refresh every ~24s to discover newly opened devices automatically
-        if (_tickCount % 16 == 0)
+        int sweepStride = hasPeers ? 20 : 30; // 30s with peers, 45s deep idle
+        if (_tickCount % sweepStride == 0)
             _ = ScanNearbyDevicesAsync();
     }
 
@@ -405,6 +449,7 @@ public sealed class SyncEngine : IDisposable
         return new DeviceAnnouncement
         {
             V = 3,
+            ProtocolRev = 4,
             Announce = announce,
             DeviceId = DeviceId,
             Alias = alias,
@@ -414,6 +459,7 @@ public sealed class SyncEngine : IDisposable
             Subnet = _localSubnet,
             Port = _httpPort,
             Ts = ProtocolJson.NowMillis(),
+            Capabilities = new List<string>(LocalCapabilities),
             Player = playerSnap,
             Sources = sourcesSnap.Count > 0 ? sourcesSnap : null,
             PendingCommands = pending
@@ -577,6 +623,7 @@ public sealed class SyncEngine : IDisposable
                 int contentLength = 0;
                 int headerEnd = -1;
                 string requestLine = "";
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
                 while (totalRead < buffer.Length)
                 {
@@ -594,10 +641,15 @@ public sealed class SyncEngine : IDisposable
                             headerEnd = Encoding.UTF8.GetByteCount(headerStr) + 4;
                             var lines = headerStr.Split("\r\n");
                             if (lines.Length > 0) requestLine = lines[0];
-                            foreach (var line in lines)
+                            for (int i = 1; i < lines.Length; i++)
                             {
-                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                                    int.TryParse(line["Content-Length:".Length..].Trim(), out contentLength);
+                                var colon = lines[i].IndexOf(':');
+                                if (colon <= 0) continue;
+                                var key = lines[i][..colon].Trim();
+                                var val = lines[i][(colon + 1)..].Trim();
+                                headers[key] = val;
+                                if (key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                                    int.TryParse(val, out contentLength);
                             }
                         }
                     }
@@ -611,28 +663,207 @@ public sealed class SyncEngine : IDisposable
                     ? Encoding.UTF8.GetString(buffer, headerEnd, totalRead - headerEnd)
                     : "";
 
-                string? callerId = null;
-                if (requestLine.Contains("/api/lmc/v1/command", StringComparison.OrdinalIgnoreCase))
+                var parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var method = parts.Length > 0 ? parts[0].ToUpperInvariant() : "GET";
+                var path = parts.Length > 1 ? parts[1] : "/";
+
+                int statusCode = 200;
+                string respJson;
+                if (path.StartsWith("/api/lmc/v2/", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!string.IsNullOrWhiteSpace(body))
-                        HandleIncomingCommandJson(body);
+                    (statusCode, respJson) = HandleV2Request(method, path, headers, body, remoteIp);
                 }
-                else if (requestLine.Contains("/api/lmc/v1/register", StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    if (!string.IsNullOrWhiteSpace(body))
-                        callerId = IngestAnnouncementJson(body, remoteIp, replyIfAnnounce: false);
+                    string? callerId = null;
+                    if (requestLine.Contains("/api/lmc/v1/command", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrWhiteSpace(body))
+                            HandleIncomingCommandJson(body);
+                    }
+                    else if (requestLine.Contains("/api/lmc/v1/register", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrWhiteSpace(body))
+                            callerId = IngestAnnouncementJson(body, remoteIp, replyIfAnnounce: false);
+                    }
+
+                    var responseObj = BuildSelfAnnouncement(announce: false, forPeerId: callerId);
+                    respJson = JsonSerializer.Serialize(responseObj, ProtocolJson.Options);
                 }
 
-                var responseObj = BuildSelfAnnouncement(announce: false, forPeerId: callerId);
-                var respJson = JsonSerializer.Serialize(responseObj, ProtocolJson.Options);
+                var statusText = statusCode switch
+                {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    403 => "Forbidden",
+                    404 => "Not Found",
+                    _ => "Error"
+                };
                 var respBytes = Encoding.UTF8.GetBytes(respJson);
                 var header = Encoding.UTF8.GetBytes(
-                    $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {respBytes.Length}\r\nConnection: close\r\n\r\n");
+                    $"HTTP/1.1 {statusCode} {statusText}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {respBytes.Length}\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(header, ct);
                 await stream.WriteAsync(respBytes, ct);
             }
             catch { }
         }
+    }
+
+    internal (int statusCode, string jsonBody) HandleV2Request(
+        string method,
+        string path,
+        Dictionary<string, string> headers,
+        string body,
+        string remoteIp)
+    {
+        if (!LeaseManager.IsPrivateLanAddress(remoteIp))
+            return (403, "{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}");
+        if (!LeaseManager.HasValidClientHeader(headers))
+            return (403, "{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}");
+
+        var route = path.Split('?')[0].TrimEnd('/').ToLowerInvariant();
+        try
+        {
+            if (route == "/api/lmc/v2/lease")
+            {
+                var req = string.IsNullOrWhiteSpace(body)
+                    ? new LeaseRequest()
+                    : (JsonSerializer.Deserialize<LeaseRequest>(body, ProtocolJson.Options) ?? new LeaseRequest());
+                var resp = method == "DELETE"
+                    ? _leases.Release(req.ClientId)
+                    : _leases.Renew(req.ClientId, req.Topics ?? new List<string>(), req.TtlMs);
+                return (200, JsonSerializer.Serialize(resp, ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/audio" && method == "GET")
+            {
+                return (200, JsonSerializer.Serialize(_audio.GetSnapshot(), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/audio/action" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<AudioActionRequest>(body, ProtocolJson.Options) ?? new AudioActionRequest();
+                return (200, JsonSerializer.Serialize(_audio.ExecuteAction(req), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/display" && method == "GET")
+            {
+                return (200, JsonSerializer.Serialize(_displayPower.GetSnapshot(), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/display/action" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<DisplayPowerActionRequest>(body, ProtocolJson.Options) ?? new DisplayPowerActionRequest();
+                return (200, JsonSerializer.Serialize(_displayPower.ExecuteAction(req, isRemote: true), ProtocolJson.Options));
+            }
+            return (404, "{\"ok\":false,\"error\":\"未知控制接口\"}");
+        }
+        catch (Exception ex)
+        {
+            var err = JsonSerializer.Serialize(new { ok = false, error = ex.Message }, ProtocolJson.Options);
+            return (400, err);
+        }
+    }
+
+    // ==================== Control Hub Client RPCs (Local + Remote LAN Peers) ====================
+
+    private bool TryResolvePeerEndpoint(string targetDeviceId, out string ip, out int port)
+    {
+        lock (_stateLock)
+        {
+            if (_nearbyPeers.TryGetValue(targetDeviceId, out var peer) && !string.IsNullOrEmpty(peer.Ip))
+            {
+                ip = peer.Ip;
+                port = peer.Port > 0 ? peer.Port : DefaultPort;
+                return true;
+            }
+        }
+        ip = "";
+        port = DefaultPort;
+        return false;
+    }
+
+    private async Task<T?> SendV2JsonAsync<T>(HttpMethod method, string ip, int port, string path, object? payload = null)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(method, $"http://{ip}:{port}{path}");
+            req.Headers.TryAddWithoutValidation(LeaseManager.ClientHeaderName, LeaseManager.ClientHeaderValue);
+            if (payload != null)
+            {
+                var json = JsonSerializer.Serialize(payload, ProtocolJson.Options);
+                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            }
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            timeoutCts.CancelAfter(2500);
+            using var resp = await _syncClient.SendAsync(req, timeoutCts.Token);
+            var text = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+            if (string.IsNullOrWhiteSpace(text)) return default;
+            return JsonSerializer.Deserialize<T>(text, ProtocolJson.Options);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    public async Task RenewLeaseAsync(string targetDeviceId, IEnumerable<string> topics, int ttlMs = LeaseManager.DefaultTtlMs)
+    {
+        var list = topics.ToList();
+        if (targetDeviceId == DeviceId)
+        {
+            _leases.Renew(DeviceId, list, ttlMs);
+            return;
+        }
+        if (TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            await SendV2JsonAsync<LeaseResponse>(HttpMethod.Post, ip, port, "/api/lmc/v2/lease", new LeaseRequest { ClientId = DeviceId, Topics = list, TtlMs = ttlMs });
+    }
+
+    public async Task ReleaseLeaseAsync(string targetDeviceId)
+    {
+        if (targetDeviceId == DeviceId)
+        {
+            _leases.Release(DeviceId);
+            return;
+        }
+        if (TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            await SendV2JsonAsync<LeaseResponse>(HttpMethod.Delete, ip, port, "/api/lmc/v2/lease", new LeaseRequest { ClientId = DeviceId });
+    }
+
+    public async Task<AudioSnapshot> GetAudioSnapshotAsync(string targetDeviceId)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _audio.GetSnapshot());
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new AudioSnapshot { Ok = false, Supported = false, Error = "设备离线或未找到地址" };
+        var res = await SendV2JsonAsync<AudioSnapshot>(HttpMethod.Get, ip, port, "/api/lmc/v2/audio");
+        return res ?? new AudioSnapshot { Ok = false, Supported = false, Error = "该设备暂不支持音频中控（请更新至 5.0）" };
+    }
+
+    public async Task<AudioSnapshot> SendAudioActionAsync(string targetDeviceId, AudioActionRequest action)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _audio.ExecuteAction(action));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new AudioSnapshot { Ok = false, Supported = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<AudioSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/audio/action", action);
+        return res ?? new AudioSnapshot { Ok = false, Supported = false, Error = "音频指令发送失败" };
+    }
+
+    public async Task<DisplayPowerSnapshot> GetDisplaySnapshotAsync(string targetDeviceId)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _displayPower.GetSnapshot());
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "设备离线或未找到地址" };
+        var res = await SendV2JsonAsync<DisplayPowerSnapshot>(HttpMethod.Get, ip, port, "/api/lmc/v2/display");
+        return res ?? new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "该设备暂不支持屏幕与电源控制（请更新至 5.0）" };
+    }
+
+    public async Task<DisplayPowerSnapshot> SendDisplayActionAsync(string targetDeviceId, DisplayPowerActionRequest action)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _displayPower.ExecuteAction(action, isRemote: false));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<DisplayPowerSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/display/action", action);
+        return res ?? new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "屏幕或电源指令发送失败" };
     }
 
     // ==================== Unified Ingestion ====================
@@ -723,6 +954,8 @@ public sealed class SyncEngine : IDisposable
                     existing.Subnet = pkt.Subnet;
                     existing.LastSeen = now;
                     existing.LastPacketTs = pkt.Ts;
+                    existing.ProtocolRev = pkt.ProtocolRev ?? 3;
+                    existing.Capabilities = pkt.Capabilities != null ? new List<string>(pkt.Capabilities) : new List<string>();
                     existing.Player = anchoredPlayer;
                     existing.Sources = anchoredSources;
                 }
@@ -744,6 +977,8 @@ public sealed class SyncEngine : IDisposable
                         Port = effPort,
                         LastSeen = now,
                         LastPacketTs = pkt.Ts,
+                        ProtocolRev = pkt.ProtocolRev ?? 3,
+                        Capabilities = pkt.Capabilities != null ? new List<string>(pkt.Capabilities) : new List<string>(),
                         Player = anchoredPlayer,
                         Sources = anchoredSources
                     };
@@ -812,6 +1047,7 @@ public sealed class SyncEngine : IDisposable
     {
         _cts.Cancel();
         _heartbeatTimer?.Dispose();
+        _displayPower.Dispose();
         _media.Dispose();
         try { _udpClient?.Close(); } catch { }
         try { _tcpListener?.Stop(); } catch { }

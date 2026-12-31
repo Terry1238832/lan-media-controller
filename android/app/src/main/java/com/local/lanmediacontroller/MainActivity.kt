@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var next: IsleKey
     private var preview: Float? = null
     private var dragTarget: Pair<String, String>? = null
+    private var controlHub: ControlHubDialog? = null
     private val compact get() = resources.configuration.screenHeightDp < 470
     private val wide get() = resources.configuration.screenWidthDp >= 730 && !compact
     private val main = Handler(Looper.getMainLooper())
@@ -93,6 +94,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        controlHub?.dismiss()
+        controlHub = null
         if (!isChangingConfigurations) session.release()
         super.onDestroy()
     }
@@ -103,7 +106,7 @@ class MainActivity : Activity() {
     }
 
     private fun motion() {
-        if (::coast.isInitialized) coast.active = resumed && hasWindowFocus() && !session.still && ValueAnimator.areAnimatorsEnabled()
+        if (::coast.isInitialized) coast.active = resumed && hasWindowFocus() && !session.still && controlHub == null && ValueAnimator.areAnimatorsEnabled()
     }
 
     private fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -159,6 +162,7 @@ class MainActivity : Activity() {
                 device = menu(Glyph.DEVICE, 85, ::devices)
                 timers()
             }
+            key(Glyph.HUB, click = ::openControlHub)
             scene = menu(Glyph.SUN, 91, ::scenes)
             key(Glyph.SETTINGS, click = ::settings)
         }, MATCH_PARENT, WRAP_CONTENT)
@@ -382,6 +386,17 @@ class MainActivity : Activity() {
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    private fun openControlHub() {
+        controlHub?.dismiss()
+        val hub = ControlHubDialog(this, session.device) {
+            controlHub = null
+            motion()
+        }
+        controlHub = hub
+        motion()
+        hub.show()
+    }
 
     private fun settings() {
         val content = column().apply { setPadding(dp(22), dp(12), dp(22), dp(8)) }

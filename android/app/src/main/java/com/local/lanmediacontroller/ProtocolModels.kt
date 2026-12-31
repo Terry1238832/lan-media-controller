@@ -121,9 +121,154 @@ data class DeviceRecord(
     val port: Int,
     val lastSeen: Long,
     val lastPacketTs: Long,
+    val protocolRev: Int = 3,
+    val capabilities: List<String> = emptyList(),
     val player: PlayerState,
     val sources: List<PlayerState> = emptyList()
 )
+
+data class AudioDeviceInfo(
+    val id: String = "",
+    val name: String = "",
+    val kind: String = "output",
+    val isDefault: Boolean = false
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = AudioDeviceInfo(
+            id = o.optString("id", ""),
+            name = o.optString("name", ""),
+            kind = o.optString("kind", "output"),
+            isDefault = o.optBoolean("isDefault", false)
+        )
+    }
+}
+
+data class AudioSessionInfo(
+    val id: String = "",
+    val pid: Int = 0,
+    val name: String = "",
+    val volume: Double = 1.0,
+    val muted: Boolean = false,
+    val active: Boolean = false
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = AudioSessionInfo(
+            id = o.optString("id", ""),
+            pid = o.optInt("pid", 0),
+            name = o.optString("name", ""),
+            volume = o.optDouble("volume", 1.0).takeIf { !it.isNaN() } ?: 1.0,
+            muted = o.optBoolean("muted", false),
+            active = o.optBoolean("active", false)
+        )
+    }
+}
+
+data class AudioSnapshot(
+    val ok: Boolean = true,
+    val error: String = "",
+    val supported: Boolean = true,
+    val supportsAppMixer: Boolean = false,
+    val note: String = "",
+    val masterVolume: Double = 0.0,
+    val masterMuted: Boolean = false,
+    val devices: List<AudioDeviceInfo> = emptyList(),
+    val sessions: List<AudioSessionInfo> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("ok", ok)
+        put("error", error)
+        put("supported", supported)
+        put("supportsAppMixer", supportsAppMixer)
+        put("note", note)
+        put("masterVolume", masterVolume)
+        put("masterMuted", masterMuted)
+        put("devices", JSONArray().apply {
+            for (d in devices) put(JSONObject().put("id", d.id).put("name", d.name).put("kind", d.kind).put("isDefault", d.isDefault))
+        })
+        put("sessions", JSONArray().apply {
+            for (s in sessions) put(JSONObject().put("id", s.id).put("pid", s.pid).put("name", s.name).put("volume", s.volume).put("muted", s.muted).put("active", s.active))
+        })
+        put("updatedAt", updatedAt)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AudioSnapshot {
+            val devs = ArrayList<AudioDeviceInfo>()
+            o.optJSONArray("devices")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { devs.add(AudioDeviceInfo.fromJson(it)) }
+            }
+            val sess = ArrayList<AudioSessionInfo>()
+            o.optJSONArray("sessions")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { sess.add(AudioSessionInfo.fromJson(it)) }
+            }
+            return AudioSnapshot(
+                ok = o.optBoolean("ok", true),
+                error = o.optString("error", ""),
+                supported = o.optBoolean("supported", true),
+                supportsAppMixer = o.optBoolean("supportsAppMixer", false),
+                note = o.optString("note", ""),
+                masterVolume = o.optDouble("masterVolume", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                masterMuted = o.optBoolean("masterMuted", false),
+                devices = devs,
+                sessions = sess,
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }
+    }
+}
+
+data class DisplayInfo(
+    val id: String = "",
+    val name: String = "",
+    val brightness: Double = 1.0,
+    val supportsBrightness: Boolean = false,
+    val isPrimary: Boolean = false
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = DisplayInfo(
+            id = o.optString("id", ""),
+            name = o.optString("name", ""),
+            brightness = o.optDouble("brightness", 1.0).takeIf { !it.isNaN() } ?: 1.0,
+            supportsBrightness = o.optBoolean("supportsBrightness", false),
+            isPrimary = o.optBoolean("isPrimary", false)
+        )
+    }
+}
+
+data class DisplayPowerSnapshot(
+    val ok: Boolean = true,
+    val error: String = "",
+    val supported: Boolean = true,
+    val allowRemotePower: Boolean = true,
+    val keepAwake: Boolean = false,
+    val pendingPowerAction: String = "",
+    val pendingPowerRemainingSec: Int = 0,
+    val note: String = "",
+    val displays: List<DisplayInfo> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun fromJson(o: JSONObject): DisplayPowerSnapshot {
+            val list = ArrayList<DisplayInfo>()
+            o.optJSONArray("displays")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(DisplayInfo.fromJson(it)) }
+            }
+            return DisplayPowerSnapshot(
+                ok = o.optBoolean("ok", true),
+                error = o.optString("error", ""),
+                supported = o.optBoolean("supported", true),
+                allowRemotePower = o.optBoolean("allowRemotePower", true),
+                keepAwake = o.optBoolean("keepAwake", false),
+                pendingPowerAction = o.optString("pendingPowerAction", ""),
+                pendingPowerRemainingSec = o.optInt("pendingPowerRemainingSec", 0),
+                note = o.optString("note", ""),
+                displays = list,
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }
+    }
+}
 
 object FormatUtil {
     fun formatSeconds(seconds: Double): String {

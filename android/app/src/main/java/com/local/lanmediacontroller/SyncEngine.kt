@@ -1,6 +1,7 @@
 package com.local.lanmediacontroller
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +30,8 @@ import kotlin.math.max
 object SyncEngine {
     const val DEFAULT_PORT = 53318
     const val MULTICAST_GROUP = "224.0.0.167"
+    const val CLIENT_HEADER_NAME = "X-LMC-Client"
+    const val CLIENT_HEADER_VALUE = "soundisle-v4"
 
     private const val PREFS = "lmc_v3_prefs"
 
@@ -320,6 +323,7 @@ object SyncEngine {
         for (s in localSources) sourcesArr.put(s.toJson())
         return JSONObject().apply {
             put("v", 3)
+            put("protocolRev", 4)
             put("announce", announce)
             put("deviceId", deviceId)
             put("alias", deviceName)
@@ -329,6 +333,7 @@ object SyncEngine {
             put("subnet", localSubnet)
             put("port", httpPort)
             put("ts", System.currentTimeMillis())
+            put("capabilities", JSONArray().put("media").put("audio"))
             put("player", localPlayer.toJson())
             if (sourcesArr.length() > 0) put("sources", sourcesArr)
             if (pendingArr.length() > 0) put("pendingCommands", pendingArr)
@@ -467,15 +472,33 @@ object SyncEngine {
                             val buf = ByteArray(32768)
                             val read = inp.read(buf)
                             var callerId: String? = null
+                            var statusCode = 200
+                            var customBody: String? = null
                             if (read > 0) {
                                 val raw = String(buf, 0, read, Charsets.UTF_8)
                                 val sep = raw.indexOf("\r\n\r\n")
                                 val headerPart = if (sep >= 0) raw.substring(0, sep) else raw
-                                val reqLine = headerPart.lineSequence().firstOrNull() ?: ""
+                                val headerLines = headerPart.lines()
+                                val reqLine = headerLines.firstOrNull() ?: ""
+                                val headers = HashMap<String, String>()
+                                for (i in 1 until headerLines.size) {
+                                    val idx = headerLines[i].indexOf(':')
+                                    if (idx > 0) {
+                                        headers[headerLines[i].substring(0, idx).trim().lowercase()] =
+                                            headerLines[i].substring(idx + 1).trim()
+                                    }
+                                }
                                 val body = if (sep >= 0) raw.substring(sep + 4) else ""
                                 val remoteIp = client.inetAddress?.hostAddress ?: ""
+                                val parts = reqLine.split(" ").filter { it.isNotBlank() }
+                                val method = parts.getOrNull(0)?.uppercase() ?: "GET"
+                                val path = parts.getOrNull(1) ?: "/"
 
-                                if (reqLine.contains("/api/lmc/v1/command")) {
+                                if (path.lowercase().startsWith("/api/lmc/v2/")) {
+                                    val res = handleV2Request(method, path, headers, body, remoteIp)
+                                    statusCode = res.first
+                                    customBody = res.second
+                                } else if (reqLine.contains("/api/lmc/v1/command")) {
                                     if (body.isNotBlank()) {
                                         executeIncomingCommand(CommandPacket.fromJson(JSONObject(body)))
                                     }
@@ -485,8 +508,15 @@ object SyncEngine {
                                     }
                                 }
                             }
-                            val respBody = buildSelfAnnouncementJson(announce = false, forPeerId = callerId).toByteArray(Charsets.UTF_8)
-                            val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBody.size}\r\nConnection: close\r\n\r\n"
+                            val respText = customBody ?: buildSelfAnnouncementJson(announce = false, forPeerId = callerId)
+                            val respBody = respText.toByteArray(Charsets.UTF_8)
+                            val statusText = when (statusCode) {
+                                200 -> "OK"
+                                403 -> "Forbidden"
+                                404 -> "Not Found"
+                                else -> "Error"
+                            }
+                            val header = "HTTP/1.1 $statusCode $statusText\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${respBody.size}\r\nConnection: close\r\n\r\n"
                                 .toByteArray(Charsets.UTF_8)
                             client.getOutputStream().write(header)
                             client.getOutputStream().write(respBody)
@@ -498,6 +528,223 @@ object SyncEngine {
                     }
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun isPrivateLanAddress(rawIp: String): Boolean {
+        var ip = rawIp.trim().substringBefore('%')
+        if (ip.startsWith("::ffff:")) ip = ip.removePrefix("::ffff:")
+        if (ip == "127.0.0.1" || ip == "::1" || ip == "localhost") return true
+        val parts = ip.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size == 4) {
+            val a = parts[0]
+            val b = parts[1]
+            return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        }
+        val lower = ip.lowercase()
+        return lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")
+    }
+
+    private fun readLocalAndroidAudio(): AudioSnapshot {
+        val ctx = appContext ?: return AudioSnapshot(ok = false, supported = false, error = "未初始化音频上下文")
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return AudioSnapshot(ok = false, supported = false, error = "无法访问系统音量服务")
+        val maxVol = max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val muted = am.isStreamMute(AudioManager.STREAM_MUSIC) || curVol == 0
+        return AudioSnapshot(
+            ok = true,
+            supported = true,
+            supportsAppMixer = false,
+            note = "Android 支持调节本机媒体音量；切换到 Windows 或 Mac 设备可控制完整分应用混音与音频输出切换。",
+            masterVolume = (curVol.toDouble() / maxVol.toDouble()).coerceIn(0.0, 1.0),
+            masterMuted = muted,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun executeLocalAndroidAudio(action: String, value: Double, muted: Boolean): AudioSnapshot {
+        val ctx = appContext
+        val am = ctx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            val maxVol = max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            when (action.lowercase()) {
+                "setmastervolume" -> {
+                    val idx = (value.coerceIn(0.0, 1.0) * maxVol).toInt().coerceIn(0, maxVol)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
+                }
+                "setmastermute" -> {
+                    am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                        0
+                    )
+                }
+            }
+        }
+        return readLocalAndroidAudio()
+    }
+
+    private fun handleV2Request(method: String, path: String, headers: Map<String, String>, body: String, remoteIp: String): Pair<Int, String> {
+        if (!isPrivateLanAddress(remoteIp)) return 403 to "{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}"
+        val clientHdr = headers[CLIENT_HEADER_NAME.lowercase()]?.trim()?.lowercase() ?: ""
+        if (clientHdr != CLIENT_HEADER_VALUE) return 403 to "{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}"
+        val route = path.substringBefore('?').trimEnd('/').lowercase()
+        return when {
+            route == "/api/lmc/v2/lease" -> 200 to "{\"ok\":true,\"activeTopics\":[],\"ttlMs\":8000}"
+            route == "/api/lmc/v2/audio" && method == "GET" -> 200 to readLocalAndroidAudio().toJson().toString()
+            route == "/api/lmc/v2/audio/action" && method == "POST" -> {
+                val obj = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                200 to executeLocalAndroidAudio(obj.optString("action", ""), obj.optDouble("value", 0.0), obj.optBoolean("muted", false)).toJson().toString()
+            }
+            route == "/api/lmc/v2/display" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"Android 设备不支持远程关机或系统锁屏，请切换到 Windows / Mac 设备控制。\"}"
+            else -> 404 to "{\"ok\":false,\"error\":\"未知控制接口\"}"
+        }
+    }
+
+    private fun sendV2Http(method: String, ip: String, port: Int, path: String, bodyJson: String? = null): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$ip:$port$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 1500
+                readTimeout = 2500
+                setRequestProperty(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+                if (bodyJson != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+            }
+            if (bodyJson != null) {
+                conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+            }
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+            if (text.isNotBlank()) JSONObject(text) else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun resolvePeerEndpoint(targetDeviceId: String): Pair<String, Int>? {
+        synchronized(lock) {
+            val peer = nearbyPeers[targetDeviceId] ?: return null
+            if (peer.ip.isEmpty()) return null
+            return peer.ip to (if (peer.port > 0) peer.port else DEFAULT_PORT)
+        }
+    }
+
+    fun renewLease(targetDeviceId: String, topics: List<String>) {
+        if (targetDeviceId == deviceId) return
+        val (ip, port) = resolvePeerEndpoint(targetDeviceId) ?: return
+        ioExecutor.execute {
+            val payload = JSONObject()
+                .put("clientId", deviceId)
+                .put("topics", JSONArray(topics))
+                .put("ttlMs", 8000)
+                .toString()
+            sendV2Http("POST", ip, port, "/api/lmc/v2/lease", payload)
+        }
+    }
+
+    fun releaseLease(targetDeviceId: String) {
+        if (targetDeviceId == deviceId) return
+        val (ip, port) = resolvePeerEndpoint(targetDeviceId) ?: return
+        ioExecutor.execute {
+            val payload = JSONObject().put("clientId", deviceId).toString()
+            sendV2Http("DELETE", ip, port, "/api/lmc/v2/lease", payload)
+        }
+    }
+
+    fun fetchAudioSnapshot(targetDeviceId: String, onResult: (AudioSnapshot) -> Unit) {
+        ioExecutor.execute {
+            if (targetDeviceId == deviceId) {
+                onResult(readLocalAndroidAudio())
+                return@execute
+            }
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(AudioSnapshot(ok = false, supported = false, error = "设备离线或未找到地址"))
+                return@execute
+            }
+            val json = sendV2Http("GET", ep.first, ep.second, "/api/lmc/v2/audio")
+            onResult(if (json != null) AudioSnapshot.fromJson(json) else AudioSnapshot(ok = false, supported = false, error = "该设备暂不支持音频中控（请更新至 5.0）"))
+        }
+    }
+
+    fun sendAudioAction(
+        targetDeviceId: String,
+        action: String,
+        deviceIdArg: String = "",
+        sessionId: String = "",
+        value: Double = 0.0,
+        muted: Boolean = false,
+        onResult: (AudioSnapshot) -> Unit
+    ) {
+        ioExecutor.execute {
+            if (targetDeviceId == deviceId) {
+                onResult(executeLocalAndroidAudio(action, value, muted))
+                return@execute
+            }
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(AudioSnapshot(ok = false, supported = false, error = "设备离线"))
+                return@execute
+            }
+            val body = JSONObject().apply {
+                put("action", action)
+                if (deviceIdArg.isNotEmpty()) put("deviceId", deviceIdArg)
+                if (sessionId.isNotEmpty()) put("sessionId", sessionId)
+                put("value", value)
+                put("muted", muted)
+            }.toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/audio/action", body)
+            onResult(if (json != null) AudioSnapshot.fromJson(json) else AudioSnapshot(ok = false, supported = false, error = "音频指令发送失败"))
+        }
+    }
+
+    fun fetchDisplaySnapshot(targetDeviceId: String, onResult: (DisplayPowerSnapshot) -> Unit) {
+        ioExecutor.execute {
+            if (targetDeviceId == deviceId) {
+                onResult(DisplayPowerSnapshot(ok = true, supported = false, note = "Android 本机请使用系统快捷面板调节亮度；切换到 Windows 或 Mac 设备即可远程控制亮度、息屏、防休眠、锁屏与电源。"))
+                return@execute
+            }
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(DisplayPowerSnapshot(ok = false, supported = false, error = "设备离线或未找到地址"))
+                return@execute
+            }
+            val json = sendV2Http("GET", ep.first, ep.second, "/api/lmc/v2/display")
+            onResult(if (json != null) DisplayPowerSnapshot.fromJson(json) else DisplayPowerSnapshot(ok = false, supported = false, error = "该设备暂不支持屏幕与电源控制（请更新至 5.0）"))
+        }
+    }
+
+    fun sendDisplayAction(
+        targetDeviceId: String,
+        action: String,
+        displayId: String = "",
+        value: Double = 0.0,
+        enabled: Boolean = false,
+        delaySec: Int = 5,
+        onResult: (DisplayPowerSnapshot) -> Unit
+    ) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(DisplayPowerSnapshot(ok = false, supported = false, error = "设备离线"))
+                return@execute
+            }
+            val body = JSONObject().apply {
+                put("action", action)
+                if (displayId.isNotEmpty()) put("displayId", displayId)
+                put("value", value)
+                put("enabled", enabled)
+                put("delaySec", delaySec)
+            }.toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/display/action", body)
+            onResult(if (json != null) DisplayPowerSnapshot.fromJson(json) else DisplayPowerSnapshot(ok = false, supported = false, error = "屏幕或电源指令发送失败"))
         }
     }
 
