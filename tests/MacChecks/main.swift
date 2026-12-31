@@ -115,10 +115,10 @@ host.allowRemoteScreen = false
 host.start(startingPort: 53345)
 
 let deadline = Date().addingTimeInterval(2.5)
-while host.actualPort < 53345 && Date() < deadline {
+while !host.isListening && Date() < deadline {
     Thread.sleep(forTimeInterval: 0.05)
 }
-check(host.actualPort >= 53345, "MacScreenStreamHost listener binds requested port cleanly")
+check(host.isListening && host.actualPort >= 53345, "MacScreenStreamHost listener binds requested port cleanly")
 
 let sem = DispatchSemaphore(value: 0)
 var gotStatus: ScreenHostStatus? = nil

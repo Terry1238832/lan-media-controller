@@ -185,11 +185,6 @@ public sealed class WindowsScreenStreamHost : IDisposable
             _isStreaming = true;
             var writeLock = new SemaphoreSlim(1, 1);
             var wakeSignal = new SemaphoreSlim(0, 1);
-            void SignalWake()
-            {
-                Interlocked.Exchange(ref wakeFlag, 1);
-                try { if (wakeSignal.CurrentCount == 0) wakeSignal.Release(); } catch { }
-            }
             int displayIndex = Math.Max(0, cfg.DisplayIndex);
             int maxWidth = Math.Clamp(cfg.MaxWidth <= 0 ? 1280 : cfg.MaxWidth, 480, 2560);
             int maxFps = Math.Clamp(cfg.MaxFps <= 0 ? 24 : cfg.MaxFps, 5, 60);
@@ -198,6 +193,11 @@ public sealed class WindowsScreenStreamHost : IDisposable
             int wakeFlag = 1;
             long lastAckMs = ProtocolJson.NowMillis();
             long lastOutboundMs = ProtocolJson.NowMillis();
+            void SignalWake()
+            {
+                Interlocked.Exchange(ref wakeFlag, 1);
+                try { if (wakeSignal.CurrentCount == 0) wakeSignal.Release(); } catch { }
+            }
 
             try
             {

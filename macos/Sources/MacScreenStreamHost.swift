@@ -23,9 +23,14 @@ final class MacScreenStreamHost: NSObject {
     private var activeSession: ActiveStreamSession?
     private var _allowRemoteScreen = true
     private var _actualPort: UInt16 = ScreenStreamConst.defaultStreamPort
+    private var _isListening = false
 
     var actualPort: UInt16 {
         lock.lock(); defer { lock.unlock() }; return _actualPort
+    }
+
+    var isListening: Bool {
+        lock.lock(); defer { lock.unlock() }; return _isListening
     }
 
     var allowRemoteScreen: Bool {
@@ -60,8 +65,10 @@ final class MacScreenStreamHost: NSObject {
     func start(startingPort: UInt16 = ScreenStreamConst.defaultStreamPort) {
         lock.lock()
         if listener != nil { lock.unlock(); return }
+        _isListening = false
         lock.unlock()
-        startListener(port: startingPort)
+        let maxPort = startingPort <= UInt16.max - 5 ? startingPort + 5 : UInt16.max
+        startListener(port: startingPort, maxPort: maxPort)
     }
 
     func stop() {
@@ -70,13 +77,14 @@ final class MacScreenStreamHost: NSObject {
         let s = activeSession
         listener = nil
         activeSession = nil
+        _isListening = false
         lock.unlock()
         s?.stop()
         l?.cancel()
     }
 
-    private func startListener(port: UInt16) {
-        guard port <= ScreenStreamConst.defaultStreamPort + 5, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+    private func startListener(port: UInt16, maxPort: UInt16) {
+        guard port <= maxPort, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
         let tcpOpts = NWProtocolTCP.Options()
         tcpOpts.noDelay = true
         let params = NWParameters(tls: nil, tcp: tcpOpts)
@@ -86,11 +94,21 @@ final class MacScreenStreamHost: NSObject {
             l.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
                 if case .ready = state {
-                    self.lock.lock(); self._actualPort = port; self.lock.unlock()
+                    self.lock.lock()
+                    self._actualPort = port
+                    self._isListening = true
+                    self.lock.unlock()
                 } else if case .failed = state {
                     l.cancel()
-                    self.lock.lock(); if self.listener === l { self.listener = nil }; self.lock.unlock()
-                    self.startListener(port: port + 1)
+                    self.lock.lock()
+                    if self.listener === l {
+                        self.listener = nil
+                        self._isListening = false
+                    }
+                    self.lock.unlock()
+                    if port < maxPort {
+                        self.startListener(port: port + 1, maxPort: maxPort)
+                    }
                 }
             }
             l.newConnectionHandler = { [weak self] conn in
@@ -99,7 +117,9 @@ final class MacScreenStreamHost: NSObject {
             lock.lock(); self.listener = l; lock.unlock()
             l.start(queue: netQueue)
         } catch {
-            startListener(port: port + 1)
+            if port < maxPort {
+                startListener(port: port + 1, maxPort: maxPort)
+            }
         }
     }
 
