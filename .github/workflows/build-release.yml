@@ -100,20 +100,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
+            dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
+          ls -lh dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
+          path: dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
 
       - name: Render native macOS preview
         if: inputs.previews
@@ -168,7 +168,7 @@ jobs:
           for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
             test -s "Payload/LanMediaController.app/$f"
           done
-          zip -qry dist/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa Payload
+          zip -qry dist/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa Payload
           unzip -tq dist/*.ipa
 
       - uses: actions/upload-artifact@v4
@@ -223,14 +223,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe
+          path: dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -255,7 +255,7 @@ jobs:
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon
           mkdir -p dist
-          apk=dist/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk
+          apk=dist/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
@@ -292,7 +292,7 @@ jobs:
           path: checks/
 
   publish-release:
-    name: Publish GitHub Pre-release v5.0.0-alpha.2
+    name: Publish GitHub Pre-release v5.0.0-alpha.3
     needs: [build-macos, build-ios, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -302,45 +302,49 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v5.0.0-alpha.2
+      - name: Create or update Pre-release v5.0.0-alpha.3
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v5.0.0-alpha.2"
+          TAG="v5.0.0-alpha.3"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 声屿 Sound Isle v5.0.0-alpha.2（Phase 2：按需增量任务管理器 + 安全启动应用）
+          ## 声屿 Sound Isle v5.0.0-alpha.3（Phase 3：跨端效率工具 + Phase 1/2 全面复审加固）
 
-          在 Phase 1（按需租约底座、桌面快捷小窗、音频分应用混音、多屏亮度与安全电源）的基础上，正式上线 **Phase 2 跨端按需增量任务管理器**：
-          - **绝对零子进程 & 租约按需采集**：
-            - **Windows**：纯原生 Win32 API（`CreateToolhelp32Snapshot`、`GetSystemTimes`、`GlobalMemoryStatusEx`、`K32GetProcessMemoryInfo`、`GetProcessTimes`、`GetProcessIoCounters`、`EnumWindows`），不派生任何外部命令子进程；
-            - **macOS**：纯原生 Darwin / Mach / `libproc` / `NSWorkspace`（含 `mach_timebase_info` 精确适配 Apple Silicon 与 Intel CPU 占比、物理内存、网卡吞吐与磁盘 IO），零 `ps`/`top` 子进程；
-            - 仅在有设备停留在「任务管理」页时才按 2.2 秒激活采样；切离页面、关闭中控台或 8 秒租约过期后立即停表并清空缓存，后台静默零占用；服务端支持 `sinceRev` 增量短路与 Top 80 排序过滤。
-          - **四端实时监控与精细操控界面**：
-            - 顶部 4 项实时监控卡片（CPU、RAM、网络流量、磁盘读写）带动态负载配色进度条；
-            - 搜索进程名或 PID（自动防抖且刷新时不失焦）、按 CPU / 内存 / 名称排序、「仅看桌面应用」一键过滤；
-            - **安全进程操控**：桌面应用支持「置顶窗口」「温和关闭」，通用进程支持带**二次确认弹窗**的「强杀进程」，内置系统核心与声屿自身保护名单（防误杀蓝屏/崩溃），并在 Windows/macOS 设置中新增「允许远程结束进程与启动应用」总开关；
-            - **本机白名单应用启动器**：仅允许启动被控端本机发现的常用/已安装桌面应用（不开放任意远程命令执行接口）。
+          在 Phase 1（聚合中控台 + 桌面快捷小窗 + 音频混音 + 屏幕电源）与 Phase 2（按需增量任务管理器）基础上，新增 **Phase 3 跨端效率工具** 并完成前两阶段全面深度复审与优化：
+
+          ### Phase 3 新增能力
+          - **跨端剪贴板快传与防回环同步**：支持四端一键推送/拉取与快捷文本写入；Windows 采用事件驱动 `AddClipboardFormatListener`（默认关闭、零轮询）、macOS 采用轻量 `changeCount` 整数检测，通过 **SHA-256 防回环校验** 彻底杜绝设备间来回互推死循环；
+          - **64 KB 零内存暴涨流式传文件**：Windows / macOS 服务端按原始字节边界解析 HTTP 头并直接 64 KB 分块写入 `Downloads/SoundIsle/*.part`，实时计算 **SHA-256 完整性校验**，校验失败自动清理临时文件并防路径穿越；四端均支持直接选文件流式发送（最高单文件 4 GB）；
+          - **远程推网址到目标浏览器**：严格限制仅放行 `http://` 与 `https://` 协议，支持一键读取本机剪贴板链接在目标电脑默认浏览器打开；
+          - **本机白名单快捷指令**：内置打开接收文件夹、显示桌面、清空剪贴板、系统声音/显示/网络设置等本机预设动作，严禁远程任意 Shell 指令。
+
+          ### Phase 1 & Phase 2 深度复审修复
+          - **Windows 防休眠跨线程修复**：将 `SetThreadExecutionState` 升级为进程级 `PowerCreateRequest` / `PowerSetRequest` / `PowerClearRequest`，消除 ThreadPool 切换线程导致关闭防休眠不彻底的隐患；
+          - **Windows 中控台窄屏自适应与滚动条美化**：音频输出设备与可启动应用改为响应式两列网格、顶部标签栏支持横向滚动避免窄屏裁切，主内容区换装纤细半透明圆角暗色滚动条；
+          - **macOS 性能与退出清理**：为 AppleScript 播放器独立音量增加 6 秒缓存降低重复进程开销、修正管道读取顺序，并在 `applicationWillTerminate` 显式调用 `engine.stop()` 释放 `IOPMAssertion` 与所有采样器；
+          - **任务管理操作后保留筛选**：关闭/强杀/启动应用后自动按当前搜索关键词与排序方式刷新列表，不再闪烁回未筛选列表；
+          - **Android 协议解析补全**：补全 `protocolRev` 与 `capabilities` 解析及大体积 JSON / 流式文件上传能力。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.2 (Phase 2：按需增量任务管理器)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.3 (Phase 3：效率工具 + Phase 1/2 复审加固)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.2-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.3-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.2-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.3-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk \
               --repo "${{ github.repository }}" \
-              --title "v5.0.0-alpha.2 (Phase 2：按需增量任务管理器)" \
+              --title "v5.0.0-alpha.3 (Phase 3：效率工具 + Phase 1/2 复审加固)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

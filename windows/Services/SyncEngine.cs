@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LanMediaController.Models;
@@ -25,18 +26,22 @@ public sealed class SyncEngine : IDisposable
     private readonly WindowsAudioService _audio = new();
     private readonly WindowsDisplayPowerService _displayPower = new();
     private readonly WindowsProcessService _processes = new();
+    private readonly WindowsToolsService _tools = new();
     private readonly HttpClient _scanClient;
     private readonly HttpClient _syncClient;
+    private readonly HttpClient _uploadClient;
     private readonly object _stateLock = new();
 
-    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power", "processes" };
+    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power", "processes", "tools" };
 
     public LeaseManager Leases => _leases;
     public WindowsAudioService Audio => _audio;
     public WindowsDisplayPowerService DisplayPower => _displayPower;
     public WindowsProcessService Processes => _processes;
+    public WindowsToolsService Tools => _tools;
     public bool AllowRemotePower => _displayPower.AllowRemotePower;
     public bool AllowRemoteProcess => _processes.AllowRemoteProcess;
+    public bool AutoClipboardSync => _tools.AutoClipboardSync;
 
     private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
     private readonly Dictionary<string, List<CommandPacket>> _pendingOutgoingCmds = new();
@@ -84,6 +89,13 @@ public sealed class SyncEngine : IDisposable
         };
         _syncClient = new HttpClient(syncHandler) { Timeout = TimeSpan.FromSeconds(2.5) };
 
+        var uploadHandler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        };
+        _uploadClient = new HttpClient(uploadHandler) { Timeout = TimeSpan.FromMinutes(10) };
+
         _leases.TopicActivationChanged += (topic, active) =>
         {
             if (topic == "processes") _processes.SetLeaseActive(active);
@@ -103,6 +115,7 @@ public sealed class SyncEngine : IDisposable
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceName)) DeviceName = cfg.DeviceName.Trim();
                     _displayPower.AllowRemotePower = cfg.AllowRemotePower;
                     _processes.AllowRemoteProcess = cfg.AllowRemoteProcess;
+                    _tools.SetAutoClipboardSync(cfg.AutoClipboardSync);
                 }
             }
         }
@@ -127,7 +140,8 @@ public sealed class SyncEngine : IDisposable
                 DeviceId = DeviceId,
                 DeviceName = DeviceName,
                 AllowRemotePower = _displayPower.AllowRemotePower,
-                AllowRemoteProcess = _processes.AllowRemoteProcess
+                AllowRemoteProcess = _processes.AllowRemoteProcess,
+                AutoClipboardSync = _tools.AutoClipboardSync
             }, ProtocolJson.Options);
             File.WriteAllText(ConfigPath, json, Encoding.UTF8);
             return true;
@@ -141,6 +155,8 @@ public sealed class SyncEngine : IDisposable
         RefreshNetworkInfo();
         StartUdp();
         StartTcpHttpServer();
+
+        _tools.LocalClipboardChanged += (text, hash) => _ = BroadcastAutoClipboardAsync(text, hash);
 
         _media.StateChanged += (primary, sources) =>
         {
@@ -202,6 +218,21 @@ public sealed class SyncEngine : IDisposable
             if (!SaveConfig())
             {
                 _processes.AllowRemoteProcess = prev;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public bool SaveAutoClipboardSync(bool enabled)
+    {
+        bool prev = _tools.AutoClipboardSync;
+        _tools.SetAutoClipboardSync(enabled);
+        lock (_stateLock)
+        {
+            if (!SaveConfig())
+            {
+                _tools.SetAutoClipboardSync(prev);
                 return false;
             }
         }
@@ -634,18 +665,28 @@ public sealed class SyncEngine : IDisposable
         }
     }
 
+    private static int FindHeaderEnd(byte[] buf, int length)
+    {
+        for (int i = 0; i <= length - 4; i++)
+        {
+            if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10)
+                return i + 4;
+        }
+        return -1;
+    }
+
     private async Task HandleTcpClientAsync(TcpClient client, CancellationToken ct)
     {
         using (client)
         {
             try
             {
-                client.ReceiveTimeout = 2000;
-                client.SendTimeout = 2000;
+                client.ReceiveTimeout = 3000;
+                client.SendTimeout = 5000;
                 using var stream = client.GetStream();
                 var buffer = new byte[32768];
                 int totalRead = 0;
-                int contentLength = 0;
+                long contentLength = 0;
                 int headerEnd = -1;
                 string requestLine = "";
                 var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -658,12 +699,10 @@ public sealed class SyncEngine : IDisposable
 
                     if (headerEnd < 0)
                     {
-                        var textSoFar = Encoding.UTF8.GetString(buffer, 0, totalRead);
-                        int idx = textSoFar.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                        if (idx >= 0)
+                        headerEnd = FindHeaderEnd(buffer, totalRead);
+                        if (headerEnd >= 0)
                         {
-                            var headerStr = textSoFar[..idx];
-                            headerEnd = Encoding.UTF8.GetByteCount(headerStr) + 4;
+                            var headerStr = Encoding.UTF8.GetString(buffer, 0, headerEnd - 4);
                             var lines = headerStr.Split("\r\n");
                             if (lines.Length > 0) requestLine = lines[0];
                             for (int i = 1; i < lines.Length; i++)
@@ -674,46 +713,95 @@ public sealed class SyncEngine : IDisposable
                                 var val = lines[i][(colon + 1)..].Trim();
                                 headers[key] = val;
                                 if (key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                                    int.TryParse(val, out contentLength);
+                                    long.TryParse(val, out contentLength);
                             }
+                            break;
                         }
                     }
-
-                    if (headerEnd >= 0 && totalRead >= headerEnd + contentLength)
-                        break;
                 }
 
-                var remoteIp = ((IPEndPoint?)client.Client.RemoteEndPoint)?.Address.ToString() ?? "";
-                var body = (headerEnd >= 0 && totalRead > headerEnd)
-                    ? Encoding.UTF8.GetString(buffer, headerEnd, totalRead - headerEnd)
-                    : "";
+                if (headerEnd < 0) return;
 
+                var remoteIp = ((IPEndPoint?)client.Client.RemoteEndPoint)?.Address.ToString() ?? "";
                 var parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 var method = parts.Length > 0 ? parts[0].ToUpperInvariant() : "GET";
                 var path = parts.Length > 1 ? parts[1] : "/";
+                var route = path.Split('?')[0].TrimEnd('/').ToLowerInvariant();
 
                 int statusCode = 200;
                 string respJson;
-                if (path.StartsWith("/api/lmc/v2/", StringComparison.OrdinalIgnoreCase))
+
+                // Dedicated 64 KB zero-RAM-spike streaming receiver for file uploads
+                if (method == "POST" && route == "/api/lmc/v2/tools/file")
                 {
-                    (statusCode, respJson) = HandleV2Request(method, path, headers, body, remoteIp);
+                    if (!LeaseManager.IsPrivateLanAddress(remoteIp))
+                    {
+                        statusCode = 403;
+                        respJson = "{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}";
+                    }
+                    else if (!LeaseManager.HasValidClientHeader(headers))
+                    {
+                        statusCode = 403;
+                        respJson = "{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}";
+                    }
+                    else
+                    {
+                        client.ReceiveTimeout = 60_000;
+                        var rawName = Uri.UnescapeDataString(headers.GetValueOrDefault("X-LMC-Filename", "received-file.bin"));
+                        var sha = headers.GetValueOrDefault("X-LMC-Sha256", "");
+                        var sender = Uri.UnescapeDataString(headers.GetValueOrDefault("X-LMC-Sender", ""));
+                        var res = await _tools.ReceiveFileStreamAsync(
+                            stream, buffer, headerEnd, totalRead - headerEnd, rawName, contentLength, sha, sender, ct);
+                        statusCode = res.Ok ? 200 : 400;
+                        respJson = JsonSerializer.Serialize(res, ProtocolJson.Options);
+                    }
                 }
                 else
                 {
-                    string? callerId = null;
-                    if (requestLine.Contains("/api/lmc/v1/command", StringComparison.OrdinalIgnoreCase))
+                    // Normal JSON body (dynamically sized up to 2 MB so large clipboard payloads never truncate)
+                    int maxJson = 2 * 1024 * 1024;
+                    int wantBody = (int)Math.Clamp(contentLength, 0, maxJson);
+                    string body;
+                    if (wantBody == 0)
                     {
-                        if (!string.IsNullOrWhiteSpace(body))
-                            HandleIncomingCommandJson(body);
+                        body = totalRead > headerEnd ? Encoding.UTF8.GetString(buffer, headerEnd, totalRead - headerEnd) : "";
                     }
-                    else if (requestLine.Contains("/api/lmc/v1/register", StringComparison.OrdinalIgnoreCase))
+                    else
                     {
-                        if (!string.IsNullOrWhiteSpace(body))
-                            callerId = IngestAnnouncementJson(body, remoteIp, replyIfAnnounce: false);
+                        var bodyBytes = new byte[wantBody];
+                        int already = Math.Min(wantBody, Math.Max(0, totalRead - headerEnd));
+                        if (already > 0) Buffer.BlockCopy(buffer, headerEnd, bodyBytes, 0, already);
+                        int got = already;
+                        while (got < wantBody)
+                        {
+                            int n = await stream.ReadAsync(bodyBytes.AsMemory(got, wantBody - got), ct);
+                            if (n <= 0) break;
+                            got += n;
+                        }
+                        body = Encoding.UTF8.GetString(bodyBytes, 0, got);
                     }
 
-                    var responseObj = BuildSelfAnnouncement(announce: false, forPeerId: callerId);
-                    respJson = JsonSerializer.Serialize(responseObj, ProtocolJson.Options);
+                    if (path.StartsWith("/api/lmc/v2/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        (statusCode, respJson) = HandleV2Request(method, path, headers, body, remoteIp);
+                    }
+                    else
+                    {
+                        string? callerId = null;
+                        if (requestLine.Contains("/api/lmc/v1/command", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!string.IsNullOrWhiteSpace(body))
+                                HandleIncomingCommandJson(body);
+                        }
+                        else if (requestLine.Contains("/api/lmc/v1/register", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!string.IsNullOrWhiteSpace(body))
+                                callerId = IngestAnnouncementJson(body, remoteIp, replyIfAnnounce: false);
+                        }
+
+                        var responseObj = BuildSelfAnnouncement(announce: false, forPeerId: callerId);
+                        respJson = JsonSerializer.Serialize(responseObj, ProtocolJson.Options);
+                    }
                 }
 
                 var statusText = statusCode switch
@@ -791,6 +879,29 @@ public sealed class SyncEngine : IDisposable
             {
                 var req = JsonSerializer.Deserialize<ProcessActionRequest>(body, ProtocolJson.Options) ?? new ProcessActionRequest();
                 return (200, JsonSerializer.Serialize(_processes.ExecuteAction(req, isRemote: true), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/tools" && method == "GET")
+            {
+                return (200, JsonSerializer.Serialize(_tools.GetToolsSnapshot(), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/tools/clipboard" && method == "GET")
+            {
+                return (200, JsonSerializer.Serialize(_tools.GetClipboardSnapshot(), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/tools/clipboard" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<ClipboardPushRequest>(body, ProtocolJson.Options) ?? new ClipboardPushRequest();
+                return (200, JsonSerializer.Serialize(_tools.ApplyRemoteClipboard(req), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/tools/open-url" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<OpenUrlRequest>(body, ProtocolJson.Options) ?? new OpenUrlRequest();
+                return (200, JsonSerializer.Serialize(_tools.OpenUrl(req.Url), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/tools/actions/run" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<ToolRunRequest>(body, ProtocolJson.Options) ?? new ToolRunRequest();
+                return (200, JsonSerializer.Serialize(_tools.RunQuickAction(req.ActionId), ProtocolJson.Options));
             }
             return (404, "{\"ok\":false,\"error\":\"未知控制接口\"}");
         }
@@ -931,6 +1042,138 @@ public sealed class SyncEngine : IDisposable
             return new ProcessSnapshot { Ok = false, Supported = false, Error = "设备离线" };
         var res = await SendV2JsonAsync<ProcessSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/processes/action", action);
         return res ?? new ProcessSnapshot { Ok = false, Supported = false, Error = "进程操作发送失败" };
+    }
+
+    public async Task<ToolsSnapshot> GetToolsSnapshotAsync(string targetDeviceId)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _tools.GetToolsSnapshot());
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ToolsSnapshot { Ok = false, Supported = false, Error = "设备离线或未找到地址" };
+        var res = await SendV2JsonAsync<ToolsSnapshot>(HttpMethod.Get, ip, port, "/api/lmc/v2/tools");
+        return res ?? new ToolsSnapshot { Ok = false, Supported = false, Error = "该设备暂不支持效率工具（请更新至 5.0-alpha.3）" };
+    }
+
+    public async Task<ClipboardSnapshot> GetRemoteClipboardAsync(string targetDeviceId)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _tools.GetClipboardSnapshot());
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ClipboardSnapshot { Ok = false, Supported = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<ClipboardSnapshot>(HttpMethod.Get, ip, port, "/api/lmc/v2/tools/clipboard");
+        return res ?? new ClipboardSnapshot { Ok = false, Supported = false, Error = "读取对方剪贴板失败" };
+    }
+
+    public async Task<ClipboardSnapshot> PushClipboardAsync(string targetDeviceId, string text, bool auto = false)
+    {
+        var req = new ClipboardPushRequest
+        {
+            Text = text ?? "",
+            Hash = WindowsToolsService.ComputeSha256(text ?? ""),
+            SourceDeviceId = DeviceId,
+            SourceAlias = DeviceName,
+            Auto = auto
+        };
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _tools.ApplyRemoteClipboard(req));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ClipboardSnapshot { Ok = false, Supported = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<ClipboardSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/tools/clipboard", req);
+        return res ?? new ClipboardSnapshot { Ok = false, Supported = false, Error = "推送剪贴板失败" };
+    }
+
+    private async Task BroadcastAutoClipboardAsync(string text, string hash)
+    {
+        List<(string ip, int port)> targets;
+        lock (_stateLock)
+        {
+            targets = _nearbyPeers.Values
+                .Where(p => !string.IsNullOrEmpty(p.Ip) && p.ProtocolRev >= 4)
+                .Select(p => (p.Ip, p.Port > 0 ? p.Port : DefaultPort))
+                .ToList();
+        }
+        var req = new ClipboardPushRequest
+        {
+            Text = text,
+            Hash = hash,
+            SourceDeviceId = DeviceId,
+            SourceAlias = DeviceName,
+            Auto = true
+        };
+        foreach (var (ip, port) in targets)
+            _ = SendV2JsonAsync<ClipboardSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/tools/clipboard", req);
+    }
+
+    public async Task<ToolActionResult> SendOpenUrlAsync(string targetDeviceId, string url)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _tools.OpenUrl(url));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ToolActionResult { Ok = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<ToolActionResult>(HttpMethod.Post, ip, port, "/api/lmc/v2/tools/open-url", new OpenUrlRequest { Url = url });
+        return res ?? new ToolActionResult { Ok = false, Error = "发送网页链接失败" };
+    }
+
+    public async Task<ToolActionResult> RunQuickActionAsync(string targetDeviceId, string actionId)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _tools.RunQuickAction(actionId));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ToolActionResult { Ok = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<ToolActionResult>(HttpMethod.Post, ip, port, "/api/lmc/v2/tools/actions/run", new ToolRunRequest { ActionId = actionId });
+        return res ?? new ToolActionResult { Ok = false, Error = "触发快捷指令失败" };
+    }
+
+    public async Task<ToolActionResult> SendFileStreamAsync(string targetDeviceId, string localFilePath)
+    {
+        if (!File.Exists(localFilePath))
+            return new ToolActionResult { Ok = false, Error = "未找到所选文件" };
+        var info = new FileInfo(localFilePath);
+        if (info.Length > WindowsToolsService.MaxReceiveFileBytes)
+            return new ToolActionResult { Ok = false, Error = "文件超过 4GB 上限" };
+
+        // Compute SHA-256 in 64 KB chunks without loading the file into RAM
+        string shaHex;
+        using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+        using (var hfs = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
+        {
+            var buf = new byte[65536];
+            int n;
+            while ((n = await hfs.ReadAsync(buf, _cts.Token)) > 0)
+                hasher.AppendData(buf, 0, n);
+            shaHex = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+        }
+
+        if (targetDeviceId == DeviceId)
+        {
+            using var fs = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+            return await _tools.ReceiveFileStreamAsync(fs, Array.Empty<byte>(), 0, 0, info.Name, info.Length, shaHex, DeviceName, _cts.Token);
+        }
+
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ToolActionResult { Ok = false, Error = "设备离线" };
+
+        try
+        {
+            using var fs = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+            using var content = new StreamContent(fs, 65536);
+            content.Headers.ContentLength = info.Length;
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"http://{ip}:{port}/api/lmc/v2/tools/file") { Content = content };
+            req.Headers.TryAddWithoutValidation(LeaseManager.ClientHeaderName, LeaseManager.ClientHeaderValue);
+            req.Headers.TryAddWithoutValidation("X-LMC-Filename", Uri.EscapeDataString(info.Name));
+            req.Headers.TryAddWithoutValidation("X-LMC-Sha256", shaHex);
+            req.Headers.TryAddWithoutValidation("X-LMC-Sender", Uri.EscapeDataString(DeviceName));
+
+            using var resp = await _uploadClient.SendAsync(req, HttpCompletionOption.ResponseContentRead, _cts.Token);
+            var text = await resp.Content.ReadAsStringAsync(_cts.Token);
+            var parsed = string.IsNullOrWhiteSpace(text) ? null : JsonSerializer.Deserialize<ToolActionResult>(text, ProtocolJson.Options);
+            return parsed ?? new ToolActionResult { Ok = resp.IsSuccessStatusCode, Error = resp.IsSuccessStatusCode ? "" : $"上传失败 (HTTP {(int)resp.StatusCode})" };
+        }
+        catch (Exception ex)
+        {
+            return new ToolActionResult { Ok = false, Error = $"发送文件失败：{ex.Message}" };
+        }
     }
 
     private static Dictionary<string, string> ParseQueryString(string path)
@@ -1130,6 +1373,7 @@ public sealed class SyncEngine : IDisposable
     {
         _cts.Cancel();
         _heartbeatTimer?.Dispose();
+        _tools.Dispose();
         _processes.Dispose();
         _displayPower.Dispose();
         _media.Dispose();
@@ -1137,5 +1381,6 @@ public sealed class SyncEngine : IDisposable
         try { _tcpListener?.Stop(); } catch { }
         _scanClient.Dispose();
         _syncClient.Dispose();
+        _uploadClient.Dispose();
     }
 }

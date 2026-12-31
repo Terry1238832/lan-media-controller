@@ -144,7 +144,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func quitApp() {
+        engineRef?.stop()
         NSApp.terminate(nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        engineRef?.stop()
     }
 }
 

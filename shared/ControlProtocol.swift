@@ -136,6 +136,72 @@ struct ProcessActionRequest: Codable {
     var appId: String = ""
 }
 
+struct ClipboardSnapshot: Codable, Equatable {
+    var ok: Bool = true
+    var error: String = ""
+    var supported: Bool = true
+    var text: String = ""
+    var hash: String = ""
+    var autoSyncEnabled: Bool = false
+    var sourceAlias: String = ""
+    var updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct ClipboardPushRequest: Codable {
+    var text: String
+    var hash: String = ""
+    var sourceDeviceId: String = ""
+    var sourceAlias: String = ""
+    var auto: Bool = false
+}
+
+struct OpenUrlRequest: Codable {
+    var url: String
+}
+
+struct QuickActionItem: Codable, Identifiable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var subtitle: String = ""
+    var category: String = ""
+}
+
+struct ReceivedFileRecord: Codable, Identifiable, Equatable {
+    var fileName: String = ""
+    var sizeBytes: Int64 = 0
+    var savedPath: String = ""
+    var senderAlias: String = ""
+    var receivedAt: Int64 = 0
+
+    var id: String { "\(receivedAt)-\(fileName)" }
+}
+
+struct ToolsSnapshot: Codable, Equatable {
+    var ok: Bool = true
+    var error: String = ""
+    var supported: Bool = true
+    var autoClipboardSync: Bool = false
+    var clipboardPreview: String = ""
+    var clipboardHash: String = ""
+    var receiveDir: String = ""
+    var actions: [QuickActionItem] = []
+    var recentFiles: [ReceivedFileRecord] = []
+    var note: String = ""
+    var updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct ToolRunRequest: Codable {
+    var actionId: String
+}
+
+struct ToolActionResult: Codable, Equatable {
+    var ok: Bool = true
+    var error: String = ""
+    var message: String = ""
+    var savedPath: String = ""
+    var sizeBytes: Int64 = 0
+}
+
 enum LanGuard {
     static func isPrivateLanAddress(_ rawIp: String) -> Bool {
         var ip = rawIp.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -389,13 +389,37 @@ class MainActivity : Activity() {
 
     private fun openControlHub() {
         controlHub?.dismiss()
-        val hub = ControlHubDialog(this, session.device) {
-            controlHub = null
-            motion()
-        }
+        val hub = ControlHubDialog(
+            activity = this,
+            initialDeviceId = session.device,
+            onRequestFilePick = {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                runCatching { startActivityForResult(intent, REQ_PICK_FILE) }
+                    .onFailure { toast("无法打开系统文件选择器") }
+            },
+            onDismissed = {
+                controlHub = null
+                motion()
+            }
+        )
         controlHub = hub
         motion()
         hub.show()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK) {
+            data?.data?.let { uri -> controlHub?.onFilePicked(uri) }
+        }
+    }
+
+    companion object {
+        private const val REQ_PICK_FILE = 4109
     }
 
     private fun settings() {

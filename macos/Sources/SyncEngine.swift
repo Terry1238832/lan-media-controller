@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import CryptoKit
 import Darwin
 
 /// LocalSend-style pure LAN discovery & direct HTTP media control engine for macOS.
@@ -18,10 +19,11 @@ final class SyncEngine: ObservableObject {
     @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
     @Published var allowRemotePower: Bool = true
     @Published var allowRemoteProcess: Bool = true
+    @Published var autoClipboardSync: Bool = false
     @Published var uiTick: Int64 = nowMillis()
 
     let deviceId: String
-    static let localCapabilities: [String] = ["media", "audio", "display", "power", "processes"]
+    static let localCapabilities: [String] = ["media", "audio", "display", "power", "processes", "tools"]
 
     private var localSubnet: String = ""
     private var resolvedRealSSID: String = ""
@@ -33,6 +35,7 @@ final class SyncEngine: ObservableObject {
     private let audioController = MacAudioController()
     private let displayPowerController = MacDisplayPowerController()
     private let processService = MacProcessTelemetryService()
+    nonisolated let toolsService = MacToolsService()
     // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
     private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macudprecv", qos: .utility)
     private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.machttp", qos: .userInitiated)
@@ -50,6 +53,13 @@ final class SyncEngine: ObservableObject {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 2.0
         cfg.timeoutIntervalForResource = 2.5
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var uploadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 600
         return URLSession(configuration: cfg)
     }()
 
@@ -91,10 +101,20 @@ final class SyncEngine: ObservableObject {
         self.allowRemoteProcess = remoteProcess
         self.processService.allowRemoteProcess = remoteProcess
 
+        let autoClip = defaults.object(forKey: "lmc_v4_auto_clipboard_sync") as? Bool ?? false
+        self.autoClipboardSync = autoClip
+        self.toolsService.setAutoClipboardSync(autoClip)
+
         let procSvc = self.processService
         self.leaseManager.onTopicActivationChanged = { topic, active in
             if topic == "processes" {
                 procSvc.setLeaseActive(active)
+            }
+        }
+
+        self.toolsService.onLocalClipboardChanged = { [weak self] text, hash in
+            Task { @MainActor [weak self] in
+                self?.broadcastAutoClipboard(text: text, hash: hash)
             }
         }
     }
@@ -152,6 +172,7 @@ final class SyncEngine: ObservableObject {
     func stop() {
         heartbeatTimer?.invalidate()
         uiTickerTimer?.invalidate()
+        toolsService.setAutoClipboardSync(false)
         processService.setLeaseActive(false)
         displayPowerController.stop()
         mediaController.stop()
@@ -173,6 +194,12 @@ final class SyncEngine: ObservableObject {
         allowRemoteProcess = allowed
         processService.allowRemoteProcess = allowed
         UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_process")
+    }
+
+    func setAutoClipboardSync(_ enabled: Bool) {
+        autoClipboardSync = enabled
+        toolsService.setAutoClipboardSync(enabled)
+        UserDefaults.standard.set(enabled, forKey: "lmc_v4_auto_clipboard_sync")
     }
 
     func setAutoStart(_ enabled: Bool) {
@@ -575,50 +602,140 @@ final class SyncEngine: ObservableObject {
         receiveHTTPData(conn: conn, accumulated: Data())
     }
 
+    private nonisolated func sendHTTPJsonResponse(conn: NWConnection, statusCode: Int, body: Data) {
+        let statusText = statusCode == 200 ? "OK" : (statusCode == 400 ? "Bad Request" : (statusCode == 403 ? "Forbidden" : (statusCode == 404 ? "Not Found" : "Error")))
+        let respHeader = "HTTP/1.1 \(statusCode) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var full = Data(respHeader.utf8)
+        full.append(body)
+        conn.send(content: full, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    private nonisolated func extractRemoteIP(_ conn: NWConnection) -> String {
+        var remoteIP = ""
+        if case .hostPort(let host, _) = conn.endpoint {
+            let rawHost = "\(host)"
+            if let pct = rawHost.firstIndex(of: "%") {
+                remoteIP = String(rawHost[..<pct])
+            } else {
+                remoteIP = rawHost
+            }
+            if remoteIP.hasPrefix("::ffff:") {
+                remoteIP = String(remoteIP.dropFirst("::ffff:".count))
+            }
+        }
+        return remoteIP
+    }
+
+    private nonisolated func receiveFileStreamChunks(conn: NWConnection, session: MacToolsService.StreamingFileSession) {
+        if session.writtenBytes >= session.expectedLength {
+            let res = toolsService.finalizeStreamingFile(session)
+            let data = (try? JSONEncoder().encode(res)) ?? Data("{\"ok\":false}".utf8)
+            sendHTTPJsonResponse(conn: conn, statusCode: res.ok ? 200 : 400, body: data)
+            return
+        }
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { session.abort(); conn.cancel(); return }
+            if let data, !data.isEmpty {
+                do {
+                    try session.append(data)
+                } catch {
+                    session.abort()
+                    let errObj = ToolActionResult(ok: false, error: "写入磁盘失败：\(error.localizedDescription)")
+                    let body = (try? JSONEncoder().encode(errObj)) ?? Data("{\"ok\":false}".utf8)
+                    self.sendHTTPJsonResponse(conn: conn, statusCode: 400, body: body)
+                    return
+                }
+            }
+            if session.writtenBytes >= session.expectedLength || isComplete || error != nil {
+                let res = self.toolsService.finalizeStreamingFile(session)
+                let body = (try? JSONEncoder().encode(res)) ?? Data("{\"ok\":false}".utf8)
+                self.sendHTTPJsonResponse(conn: conn, statusCode: res.ok ? 200 : 400, body: body)
+                return
+            }
+            self.receiveFileStreamChunks(conn: conn, session: session)
+        }
+    }
+
     private nonisolated func receiveHTTPData(conn: NWConnection, accumulated: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, isComplete, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { conn.cancel(); return }
             var buffer = accumulated
             if let data { buffer.append(data) }
 
-            let raw = String(data: buffer, encoding: .utf8) ?? ""
-            if let sep = raw.range(of: "\r\n\r\n") {
-                let headerPart = String(raw[..<sep.lowerBound])
-                let bodyStr = String(raw[sep.upperBound...])
+            let sepBytes = Data("\r\n\r\n".utf8)
+            if let sep = buffer.range(of: sepBytes) {
+                let headerData = buffer[..<sep.lowerBound]
+                let initialBody = Data(buffer[sep.upperBound...])
+                let headerPart = String(data: headerData, encoding: .utf8) ?? ""
                 let headerLines = headerPart.split(separator: "\r\n")
                 let requestLine = headerLines.first.map(String.init) ?? ""
-                var expectedLen = 0
+                var expectedLen: Int64 = 0
                 var headers: [String: String] = [:]
                 for line in headerLines.dropFirst() {
                     if let colon = line.firstIndex(of: ":") {
                         let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                         let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                         headers[k] = v
-                        if k == "content-length" { expectedLen = Int(v) ?? 0 }
-                    }
-                }
-                if expectedLen > 0 && bodyStr.utf8.count < expectedLen && !isComplete && error == nil {
-                    self?.receiveHTTPData(conn: conn, accumulated: buffer)
-                    return
-                }
-
-                var remoteIP = ""
-                if case .hostPort(let host, _) = conn.endpoint {
-                    let rawHost = "\(host)"
-                    if let pct = rawHost.firstIndex(of: "%") {
-                        remoteIP = String(rawHost[..<pct])
-                    } else {
-                        remoteIP = rawHost
-                    }
-                    if remoteIP.hasPrefix("::ffff:") {
-                        remoteIP = String(remoteIP.dropFirst("::ffff:".count))
+                        if k == "content-length" { expectedLen = Int64(v) ?? 0 }
                     }
                 }
 
+                let remoteIP = self.extractRemoteIP(conn)
                 let parts = requestLine.split(separator: " ")
                 let method = parts.first.map { String($0).uppercased() } ?? "GET"
                 let path = parts.count > 1 ? String(parts[1]) : "/"
-                let bodyData = bodyStr.data(using: .utf8) ?? Data()
+                let route = path.split(separator: "?").first.map(String.init)?.lowercased() ?? ""
 
+                // Dedicated 64 KB zero-RAM-spike streaming receiver for file uploads
+                if method == "POST" && route == "/api/lmc/v2/tools/file" {
+                    if !LanGuard.isPrivateLanAddress(remoteIP) {
+                        self.sendHTTPJsonResponse(conn: conn, statusCode: 403, body: Data("{\"ok\":false,\"error\":\"仅允许局域网私网访问\"}".utf8))
+                        return
+                    }
+                    if !LanGuard.hasValidClientHeader(headers) {
+                        self.sendHTTPJsonResponse(conn: conn, statusCode: 403, body: Data("{\"ok\":false,\"error\":\"缺少合法客户端校验头\"}".utf8))
+                        return
+                    }
+                    let rawName = (headers["x-lmc-filename"] ?? "received-file.bin").removingPercentEncoding ?? "received-file.bin"
+                    let expectedSha = headers["x-lmc-sha256"] ?? ""
+                    let senderAlias = (headers["x-lmc-sender"] ?? "").removingPercentEncoding ?? ""
+                    let (session, initErr) = self.toolsService.beginStreamingFile(
+                        rawFileName: rawName,
+                        contentLength: expectedLen,
+                        expectedSha256: expectedSha,
+                        senderAlias: senderAlias
+                    )
+                    guard let sess = session else {
+                        let errBody = (try? JSONEncoder().encode(initErr ?? ToolActionResult(ok: false, error: "初始化文件接收失败"))) ?? Data("{\"ok\":false}".utf8)
+                        self.sendHTTPJsonResponse(conn: conn, statusCode: 400, body: errBody)
+                        return
+                    }
+                    do {
+                        if !initialBody.isEmpty { try sess.append(initialBody) }
+                    } catch {
+                        sess.abort()
+                        let errBody = (try? JSONEncoder().encode(ToolActionResult(ok: false, error: "写入磁盘失败"))) ?? Data("{\"ok\":false}".utf8)
+                        self.sendHTTPJsonResponse(conn: conn, statusCode: 400, body: errBody)
+                        return
+                    }
+                    if sess.writtenBytes >= sess.expectedLength || isComplete || error != nil {
+                        let res = self.toolsService.finalizeStreamingFile(sess)
+                        let body = (try? JSONEncoder().encode(res)) ?? Data("{\"ok\":false}".utf8)
+                        self.sendHTTPJsonResponse(conn: conn, statusCode: res.ok ? 200 : 400, body: body)
+                    } else {
+                        self.receiveFileStreamChunks(conn: conn, session: sess)
+                    }
+                    return
+                }
+
+                // Normal JSON body (up to 2 MB so large clipboard payloads never truncate)
+                let cappedLen = min(Int(expectedLen), 2_097_152)
+                if cappedLen > 0 && initialBody.count < cappedLen && !isComplete && error == nil && buffer.count < 2_200_000 {
+                    self.receiveHTTPData(conn: conn, accumulated: buffer)
+                    return
+                }
+
+                let bodyData = cappedLen > 0 && initialBody.count > cappedLen ? initialBody.prefix(cappedLen) : initialBody
                 Task { @MainActor [weak self] in
                     guard let self else { conn.cancel(); return }
                     let statusCode: Int
@@ -638,15 +755,11 @@ final class SyncEngine: ObservableObject {
                         statusCode = 200
                         respBody = (try? JSONEncoder().encode(respObj)) ?? Data("{}".utf8)
                     }
-                    let statusText = statusCode == 200 ? "OK" : (statusCode == 403 ? "Forbidden" : (statusCode == 404 ? "Not Found" : "Error"))
-                    let respHeader = "HTTP/1.1 \(statusCode) \(statusText)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(respBody.count)\r\nConnection: close\r\n\r\n"
-                    var full = Data(respHeader.utf8)
-                    full.append(respBody)
-                    conn.send(content: full, completion: .contentProcessed { _ in conn.cancel() })
+                    self.sendHTTPJsonResponse(conn: conn, statusCode: statusCode, body: respBody)
                 }
                 return
             } else if !isComplete && error == nil && buffer.count < 32768 {
-                self?.receiveHTTPData(conn: conn, accumulated: buffer)
+                self.receiveHTTPData(conn: conn, accumulated: buffer)
                 return
             }
             conn.cancel()
@@ -709,6 +822,29 @@ final class SyncEngine: ObservableObject {
             let procSvc = self.processService
             let snap = await Task.detached(priority: .userInitiated) { procSvc.executeAction(req, isRemote: true) }.value
             return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("GET", "/api/lmc/v2/tools"):
+            let svc = self.toolsService
+            let snap = await Task.detached(priority: .userInitiated) { svc.getToolsSnapshot() }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("GET", "/api/lmc/v2/tools/clipboard"):
+            let svc = self.toolsService
+            let snap = await Task.detached(priority: .userInitiated) { svc.getClipboardSnapshot() }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/tools/clipboard"):
+            let req = (try? JSONDecoder().decode(ClipboardPushRequest.self, from: bodyData)) ?? ClipboardPushRequest(text: "")
+            let svc = self.toolsService
+            let snap = await Task.detached(priority: .userInitiated) { svc.applyRemoteClipboard(req) }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/tools/open-url"):
+            let req = (try? JSONDecoder().decode(OpenUrlRequest.self, from: bodyData)) ?? OpenUrlRequest(url: "")
+            let svc = self.toolsService
+            let res = await Task.detached(priority: .userInitiated) { svc.openUrl(req.url) }.value
+            return (200, (try? JSONEncoder().encode(res)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/tools/actions/run"):
+            let req = (try? JSONDecoder().decode(ToolRunRequest.self, from: bodyData)) ?? ToolRunRequest(actionId: "")
+            let svc = self.toolsService
+            let res = await Task.detached(priority: .userInitiated) { svc.runQuickAction(req.actionId) }.value
+            return (200, (try? JSONEncoder().encode(res)) ?? Data("{}".utf8))
         default:
             return (404, Data("{\"ok\":false,\"error\":\"未知控制接口\"}".utf8))
         }
@@ -846,6 +982,158 @@ final class SyncEngine: ObservableObject {
         let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
         let res: ProcessSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/processes/action", payload: action)
         return res ?? ProcessSnapshot(ok: false, error: "进程操作发送失败", supported: false)
+    }
+
+    func fetchToolsSnapshot(targetDeviceId: String) async -> ToolsSnapshot {
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            return await Task.detached(priority: .userInitiated) { svc.getToolsSnapshot() }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolsSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolsSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/tools", payload: Optional<LeaseRequest>.none)
+        return res ?? ToolsSnapshot(ok: false, error: "该设备暂不支持效率工具（请更新至 5.0-alpha.3）", supported: false)
+    }
+
+    func fetchRemoteClipboard(targetDeviceId: String) async -> ClipboardSnapshot {
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            return await Task.detached(priority: .userInitiated) { svc.getClipboardSnapshot() }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ClipboardSnapshot(ok: false, error: "设备离线", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ClipboardSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/clipboard", payload: Optional<LeaseRequest>.none)
+        return res ?? ClipboardSnapshot(ok: false, error: "读取对方剪贴板失败", supported: false)
+    }
+
+    func pushClipboard(targetDeviceId: String, text: String, auto: Bool = false) async -> ClipboardSnapshot {
+        let req = ClipboardPushRequest(
+            text: text,
+            hash: MacToolsService.computeSha256(text),
+            sourceDeviceId: deviceId,
+            sourceAlias: deviceName,
+            auto: auto
+        )
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            return await Task.detached(priority: .userInitiated) { svc.applyRemoteClipboard(req) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ClipboardSnapshot(ok: false, error: "设备离线", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ClipboardSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/clipboard", payload: req)
+        return res ?? ClipboardSnapshot(ok: false, error: "推送剪贴板失败", supported: false)
+    }
+
+    private func broadcastAutoClipboard(text: String, hash: String) {
+        let req = ClipboardPushRequest(text: text, hash: hash, sourceDeviceId: deviceId, sourceAlias: deviceName, auto: true)
+        for peer in peersById.values where !peer.ip.isEmpty && peer.protocolRev >= 4 {
+            let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+            let ip = peer.ip
+            Task { [weak self] in
+                let _: ClipboardSnapshot? = await self?.sendV2Request(method: "POST", ip: ip, port: port, path: "/api/lmc/v2/tools/clipboard", payload: req)
+            }
+        }
+    }
+
+    func sendOpenUrl(targetDeviceId: String, url: String) async -> ToolActionResult {
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            return await Task.detached(priority: .userInitiated) { svc.openUrl(url) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "设备离线")
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolActionResult? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/open-url", payload: OpenUrlRequest(url: url))
+        return res ?? ToolActionResult(ok: false, error: "发送网址失败")
+    }
+
+    func runQuickAction(targetDeviceId: String, actionId: String) async -> ToolActionResult {
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            return await Task.detached(priority: .userInitiated) { svc.runQuickAction(actionId) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "设备离线")
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolActionResult? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/actions/run", payload: ToolRunRequest(actionId: actionId))
+        return res ?? ToolActionResult(ok: false, error: "触发快捷指令失败")
+    }
+
+    func sendFile(targetDeviceId: String, fileURL: URL) async -> ToolActionResult {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value else {
+            return ToolActionResult(ok: false, error: "无法读取所选文件")
+        }
+        if fileSize > MacToolsService.maxReceiveFileBytes {
+            return ToolActionResult(ok: false, error: "文件超过 4GB 单文件上限")
+        }
+
+        // Compute SHA-256 in 64 KB chunks without loading the file into RAM
+        let shaHex = await Task.detached(priority: .utility) { () -> String in
+            guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return "" }
+            defer { try? fh.close() }
+            var hasher = SHA256()
+            while true {
+                let chunk = (try? fh.read(upToCount: 65536)) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
+
+        if targetDeviceId == deviceId {
+            let svc = self.toolsService
+            let sender = self.deviceName
+            return await Task.detached(priority: .userInitiated) {
+                let (sess, err) = svc.beginStreamingFile(rawFileName: fileURL.lastPathComponent, contentLength: fileSize, expectedSha256: shaHex, senderAlias: sender)
+                guard let sess else { return err ?? ToolActionResult(ok: false, error: "本地保存失败") }
+                guard let fh = try? FileHandle(forReadingFrom: fileURL) else {
+                    sess.abort()
+                    return ToolActionResult(ok: false, error: "无法读取源文件")
+                }
+                defer { try? fh.close() }
+                while true {
+                    let chunk = (try? fh.read(upToCount: 65536)) ?? Data()
+                    if chunk.isEmpty { break }
+                    do { try sess.append(chunk) } catch { sess.abort(); return ToolActionResult(ok: false, error: "写入失败") }
+                }
+                return svc.finalizeStreamingFile(sess)
+            }.value
+        }
+
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "设备离线")
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        guard let url = URL(string: "http://\(peer.ip):\(port)/api/lmc/v2/tools/file") else {
+            return ToolActionResult(ok: false, error: "无效的目标地址")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(ControlProtocol.clientHeaderValue, forHTTPHeaderField: ControlProtocol.clientHeaderName)
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(String(fileSize), forHTTPHeaderField: "Content-Length")
+        req.setValue(fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "file.bin", forHTTPHeaderField: "X-LMC-Filename")
+        req.setValue(shaHex, forHTTPHeaderField: "X-LMC-Sha256")
+        req.setValue(deviceName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Mac", forHTTPHeaderField: "X-LMC-Sender")
+
+        do {
+            let (data, _) = try await uploadSession.upload(for: req, fromFile: fileURL)
+            if let parsed = try? JSONDecoder().decode(ToolActionResult.self, from: data) {
+                return parsed
+            }
+            return ToolActionResult(ok: true, message: "已发送文件：\(fileURL.lastPathComponent)", sizeBytes: fileSize)
+        } catch {
+            return ToolActionResult(ok: false, error: "发送文件失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - Unified Ingestion

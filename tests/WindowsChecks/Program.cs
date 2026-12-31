@@ -301,6 +301,69 @@ internal static class Program
             var cancelled = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "cancelPower" }, isRemote: true);
             Check(cancelled.Ok && string.IsNullOrEmpty(cancelled.PendingPowerAction) && string.IsNullOrEmpty(executedPower),
                 "Cancel pending power action before execution");
+
+            var awakeOn = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "setKeepAwake", Enabled = true }, isRemote: false);
+            var awakeOff = powerSvc.ExecuteAction(new DisplayPowerActionRequest { Action = "setKeepAwake", Enabled = false }, isRemote: false);
+            Check(awakeOn.KeepAwake && !awakeOff.KeepAwake, "Toggle process-scoped Win32 keep-awake request cleanly");
+        }
+
+        // Phase 3 Productivity Hub tests: anti-loop clipboard, 64KB streaming file + SHA-256 + traversal guard, http-only URL & action whitelist
+        var tempRecvDir = Path.Combine(Path.GetTempPath(), "SoundIsleTest-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string mockClip = "";
+            int broadcasts = 0;
+            string lastOpenedUrl = "";
+            string lastQuickAction = "";
+            using var tools = new WindowsToolsService(
+                receiveDirOverride: tempRecvDir,
+                clipboardReaderOverride: () => mockClip,
+                clipboardWriterOverride: txt => mockClip = txt,
+                urlOpenerOverride: u => lastOpenedUrl = u,
+                actionRunnerOverride: id => { lastQuickAction = id; return (true, "ok:" + id); });
+            tools.LocalClipboardChanged += (_, _) => broadcasts++;
+
+            // Auto push ignored while AutoClipboardSync is off; manual push applies
+            tools.ApplyRemoteClipboard(new ClipboardPushRequest { Text = "ignored-auto", Auto = true });
+            Check(mockClip == "", "Ignore background auto-clipboard push while auto-sync is off");
+
+            tools.SetAutoClipboardSync(true);
+            tools.ApplyRemoteClipboard(new ClipboardPushRequest { Text = "from-mac-999", Auto = true, SourceAlias = "Mac" });
+            Check(mockClip == "from-mac-999", "Apply incoming remote clipboard text");
+            Check(!tools.NotifyIfLocalClipboardChanged() && broadcasts == 0, "Suppress SHA-256 echo loop after remote clipboard apply");
+
+            mockClip = "fresh-win-copy";
+            Check(tools.NotifyIfLocalClipboardChanged() && broadcasts == 1, "Emit broadcast once on genuinely new local copy");
+            Check(!tools.NotifyIfLocalClipboardChanged() && broadcasts == 1, "Deduplicate repeated identical local clipboard check");
+
+            // Streaming 200 KB multi-chunk file transfer with path-traversal filename & SHA-256 check
+            var payload = new byte[200 * 1024];
+            new Random(42).NextBytes(payload);
+            var validSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+            using (var ms = new MemoryStream(payload, 1024, payload.Length - 1024))
+            {
+                var recvOk = tools.ReceiveFileStreamAsync(ms, payload, 0, 1024, "../../evil/..\\sample.bin", payload.Length, validSha, "iPhone", CancellationToken.None).GetAwaiter().GetResult();
+                Check(recvOk.Ok && recvOk.SizeBytes == payload.Length && Path.GetDirectoryName(recvOk.SavedPath) == tempRecvDir && Path.GetFileName(recvOk.SavedPath) == "sample.bin",
+                    "Stream multi-chunk file directly to disk with path-traversal sanitization and SHA-256 pass");
+                Check(File.ReadAllBytes(recvOk.SavedPath).SequenceEqual(payload), "Streamed file matches original bytes exactly");
+            }
+            using (var msBad = new MemoryStream(payload))
+            {
+                var recvBad = tools.ReceiveFileStreamAsync(msBad, Array.Empty<byte>(), 0, 0, "corrupt.bin", payload.Length, new string('0', 64), "iPhone", CancellationToken.None).GetAwaiter().GetResult();
+                Check(!recvBad.Ok && Directory.GetFiles(tempRecvDir, "*.part").Length == 0,
+                    "Reject mismatched SHA-256 file stream and clean up temporary .part file");
+            }
+
+            // Strict URL & Quick Action whitelists
+            Check(!tools.OpenUrl("file:///C:/Windows/win.ini").Ok && string.IsNullOrEmpty(lastOpenedUrl), "Reject non-HTTP file:// URL");
+            Check(!tools.OpenUrl("javascript:alert(1)").Ok && string.IsNullOrEmpty(lastOpenedUrl), "Reject javascript: URL");
+            Check(tools.OpenUrl("https://github.com/Terry1238832").Ok && lastOpenedUrl == "https://github.com/Terry1238832", "Allow valid https:// URL");
+            Check(!tools.RunQuickAction("cmd /c dir").Ok && string.IsNullOrEmpty(lastQuickAction), "Reject unwhitelisted remote quick action");
+            Check(tools.RunQuickAction("open_downloads").Ok && lastQuickAction == "open_downloads", "Run host-whitelisted quick action");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRecvDir)) Directory.Delete(tempRecvDir, recursive: true); } catch { }
         }
 
         window.OpenControlHubFor("pc");
@@ -308,6 +371,8 @@ internal static class Program
         Render(window, 1060, 686, output, "control-hub");
         window.OpenControlHubFor("pc", "processes");
         Render(window, 1060, 686, output, "control-hub-processes");
+        window.OpenControlHubFor("pc", "tools");
+        Render(window, 1060, 686, output, "control-hub-tools");
         window.Close();
     }
 

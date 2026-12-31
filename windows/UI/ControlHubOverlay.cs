@@ -15,6 +15,7 @@ using Control = System.Windows.Controls.Control;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using Orientation = System.Windows.Controls.Orientation;
 using Panel = System.Windows.Controls.Panel;
+using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
 using TextBox = System.Windows.Controls.TextBox;
 using UserControl = System.Windows.Controls.UserControl;
 
@@ -285,16 +286,18 @@ public sealed class ControlHubOverlay : UserControl
     private readonly DispatcherTimer _searchDebounceTimer = new() { Interval = TimeSpan.FromMilliseconds(260) };
 
     private string _targetDeviceId = "";
-    private string _activeTab = "audio"; // "audio" | "processes" | "display"
+    private string _activeTab = "audio"; // "audio" | "processes" | "display" | "tools"
     private bool _isOpen;
     private AudioSnapshot? _audioSnap;
     private DisplayPowerSnapshot? _displaySnap;
     private ProcessSnapshot? _processSnap;
+    private ToolsSnapshot? _toolsSnap;
     private long _lastProcessRev;
     private string _procSort = "cpu";
     private string _procQuery = "";
     private bool _procAppsOnly;
     private bool _showLaunchDrawer;
+    private bool _uploadingFile;
 
     // Persistent Task Manager containers so typing in search box never loses focus during 2.5s refreshes
     private StackPanel? _procRoot;
@@ -306,6 +309,18 @@ public sealed class ControlHubOverlay : UserControl
     private Border? _procLaunchCard;
     private StackPanel? _procListPanel;
     private TextBlock? _procListSummary;
+
+    // Persistent Tools containers so typing a URL or clipboard note never loses focus
+    private StackPanel? _toolsRoot;
+    private Border? _toolsErrorBanner;
+    private TextBlock? _toolsClipPreview;
+    private TextBlock? _toolsAutoSyncNote;
+    private Button? _toolsAutoSyncBtn;
+    private TextBox? _toolsClipInput;
+    private TextBox? _toolsUrlInput;
+    private TextBlock? _toolsFileStatus;
+    private StackPanel? _toolsRecentFilesPanel;
+    private Grid? _toolsActionsGrid;
 
     private string _lastSliderKey = "";
     private long _lastSliderSentMs;
@@ -354,7 +369,9 @@ public sealed class ControlHubOverlay : UserControl
         _searchDebounceTimer.Stop();
         _lastProcessRev = 0;
         _processSnap = null;
+        _toolsSnap = null;
         _procRoot = null;
+        _toolsRoot = null;
         _confirmOverlay.Visibility = Visibility.Collapsed;
         var prev = _targetDeviceId;
         if (!string.IsNullOrEmpty(prev))
@@ -438,7 +455,13 @@ public sealed class ControlHubOverlay : UserControl
         DockPanel.SetDock(devScroll, Dock.Top);
         dock.Children.Add(devScroll);
 
-        // Tab strip
+        // Tab strip (horizontally scrollable on narrow windows so all 4 tabs never clip)
+        var tabScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _tabBar
+        };
         var tabWrap = new Border
         {
             Background = HubUiKit.Solid(HubUiKit.BgDeep),
@@ -446,20 +469,21 @@ public sealed class ControlHubOverlay : UserControl
             Padding = new Thickness(4),
             BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 16),
+            Margin = new Thickness(0, 0, 0, 14),
             HorizontalAlignment = HorizontalAlignment.Left,
-            Child = _tabBar
+            Child = tabScroll
         };
         DockPanel.SetDock(tabWrap, Dock.Top);
         dock.Children.Add(tabWrap);
 
-        // Scrollable content body
+        // Scrollable content body with sleek thin rounded dark scrollbar
         var bodyScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _contentBody
         };
+        bodyScroll.Resources.Add(typeof(ScrollBar), CreateSleekScrollBarStyle());
         dock.Children.Add(bodyScroll);
         card.Child = dock;
 
@@ -594,8 +618,10 @@ public sealed class ControlHubOverlay : UserControl
                 _audioSnap = null;
                 _displaySnap = null;
                 _processSnap = null;
+                _toolsSnap = null;
                 _lastProcessRev = 0;
                 _procRoot = null;
+                _toolsRoot = null;
                 if (!string.IsNullOrEmpty(prev)) _ = _engine.ReleaseLeaseAsync(prev);
                 RebuildDeviceBar();
                 RenderLoadingState();
@@ -614,6 +640,7 @@ public sealed class ControlHubOverlay : UserControl
         AddTab("audio", "\uE767", "音频与混音", "主音量、静音、输出设备切换与分应用独立混音");
         AddTab("processes", "\uE9D9", "任务管理", "CPU / 内存 / 网络 / 磁盘实时监控、进程管理与安全启动应用");
         AddTab("display", "\uE7F4", "屏幕与电源", "显示器亮度、息屏唤醒、防休眠、锁屏与延迟电源");
+        AddTab("tools", "\uEC7A", "效率工具", "剪贴板防回环同步、64KB 流式快传文件、推网址与白名单快捷指令");
     }
 
     private void AddTab(string id, string glyph, string label, string tip)
@@ -636,6 +663,7 @@ public sealed class ControlHubOverlay : UserControl
             _activeTab = id;
             _lastProcessRev = 0;
             _procRoot = null;
+            _toolsRoot = null;
             RebuildTabs();
             RenderLoadingState();
             await RefreshActiveTabAsync(renewLease: true);
@@ -689,6 +717,13 @@ public sealed class ControlHubOverlay : UserControl
             _lastProcessRev = snap.Rev;
             RenderProcessesTab(snap);
         }
+        else if (tab == "tools")
+        {
+            var snap = await _engine.GetToolsSnapshotAsync(target);
+            if (!_isOpen || _targetDeviceId != target || _activeTab != "tools") return;
+            _toolsSnap = snap;
+            RenderToolsTab(snap);
+        }
         else
         {
             var snap = await _engine.GetDisplaySnapshotAsync(target);
@@ -702,6 +737,7 @@ public sealed class ControlHubOverlay : UserControl
     private void RenderAudioTab(AudioSnapshot snap)
     {
         _procRoot = null;
+        _toolsRoot = null;
         _contentBody.Children.Clear();
         _countdownTimer.Stop();
 
@@ -769,14 +805,24 @@ public sealed class ControlHubOverlay : UserControl
         masterPanel.Children.Add(volRow);
         _contentBody.Children.Add(masterCard);
 
-        // 2. Output Devices Card
+        // 2. Output Devices Card (fluid responsive 2-column grid — zero clipping at any window width)
         if (snap.Devices.Count > 0)
         {
             var devCard = CreateSectionCard("音频输出设备", "点击任意设备立即切换目标电脑的默认声音输出（耳机 / 音箱 / 显示器）");
             var devPanel = (StackPanel)devCard.Child;
-            var wrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-            foreach (var dev in snap.Devices)
+            var devGrid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            devGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            devGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            devGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            int devRows = (snap.Devices.Count + 1) / 2;
+            for (int r = 0; r < devRows; r++)
             {
+                devGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                if (r < devRows - 1) devGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+            }
+            for (int i = 0; i < snap.Devices.Count; i++)
+            {
+                var dev = snap.Devices[i];
                 var row = new Grid();
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -805,7 +851,7 @@ public sealed class ControlHubOverlay : UserControl
                     Text = dev.IsDefault ? "当前输出" : "点击切换",
                     FontSize = 11.5,
                     Foreground = HubUiKit.Solid(dev.IsDefault ? HubUiKit.AccentAmber : HubUiKit.InkMuted),
-                    Margin = new Thickness(12, 0, 0, 0),
+                    Margin = new Thickness(10, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 Grid.SetColumn(ic, 0); Grid.SetColumn(nameBlock, 1); Grid.SetColumn(badge, 2);
@@ -819,9 +865,8 @@ public sealed class ControlHubOverlay : UserControl
                     borderColor: dev.IsDefault ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
                     cornerRadius: 12, padding: new Thickness(14, 10, 14, 10), minHeight: 46,
                     tooltip: $"切换声音输出到：{dev.Name}");
-                btn.Width = 370;
-                btn.Margin = new Thickness(0, 0, 10, 10);
                 var devId = dev.Id;
+                var devName = dev.Name;
                 btn.Click += async (_, _) =>
                 {
                     var next = await _engine.SendAudioActionAsync(_targetDeviceId, new AudioActionRequest
@@ -831,11 +876,11 @@ public sealed class ControlHubOverlay : UserControl
                     });
                     _audioSnap = next;
                     RenderAudioTab(next);
-                    if (next.Ok) _onToast($"已切换输出设备：{dev.Name}");
+                    if (next.Ok) _onToast($"已切换输出设备：{devName}");
                 };
-                wrap.Children.Add(btn);
+                PlaceInGrid(devGrid, btn, i / 2, i % 2);
             }
-            devPanel.Children.Add(wrap);
+            devPanel.Children.Add(devGrid);
             _contentBody.Children.Add(devCard);
         }
 
@@ -956,6 +1001,7 @@ public sealed class ControlHubOverlay : UserControl
     private void RenderDisplayTab(DisplayPowerSnapshot snap)
     {
         _procRoot = null;
+        _toolsRoot = null;
         _contentBody.Children.Clear();
 
         if (!snap.Supported)
@@ -1177,6 +1223,7 @@ public sealed class ControlHubOverlay : UserControl
 
     private void RenderProcessesTab(ProcessSnapshot snap)
     {
+        _toolsRoot = null;
         _countdownTimer.Stop();
 
         if (!snap.Supported)
@@ -1511,25 +1558,33 @@ public sealed class ControlHubOverlay : UserControl
             return;
         }
 
-        var wrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var app in snap.Apps)
+        var appGrid = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        appGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        appGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        appGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        int rows = (snap.Apps.Count + 1) / 2;
+        for (int r = 0; r < rows; r++)
         {
+            appGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            if (r < rows - 1) appGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+        }
+
+        for (int i = 0; i < snap.Apps.Count; i++)
+        {
+            var app = snap.Apps[i];
             var tile = HubUiKit.CreateActionTile("\uE768", app.Name, app.Subtitle, active: false, danger: false, tooltip: $"在目标电脑启动：{app.Name}");
-            tile.Width = 242;
-            tile.Margin = new Thickness(0, 0, 10, 10);
             var appId = app.Id;
             var appName = app.Name;
             tile.Click += async (_, _) =>
             {
                 var next = await _engine.SendProcessActionAsync(_targetDeviceId, new ProcessActionRequest { Action = "launch", AppId = appId });
-                _processSnap = next;
-                _lastProcessRev = next.Rev;
-                RenderProcessesTab(next);
                 _onToast(next.Ok ? $"已启动「{appName}」" : next.Error);
+                _lastProcessRev = 0;
+                await RefreshActiveTabAsync(renewLease: true);
             };
-            wrap.Children.Add(tile);
+            PlaceInGrid(appGrid, tile, i / 2, i % 2);
         }
-        stack.Children.Add(wrap);
+        stack.Children.Add(appGrid);
     }
 
     private void RebuildProcessRows(ProcessSnapshot snap)
@@ -1686,10 +1741,9 @@ public sealed class ControlHubOverlay : UserControl
                     closeBtn.Click += async (_, _) =>
                     {
                         var next = await _engine.SendProcessActionAsync(_targetDeviceId, new ProcessActionRequest { Action = "close", Pid = pid });
-                        _processSnap = next;
-                        _lastProcessRev = next.Rev;
-                        RenderProcessesTab(next);
                         _onToast(next.Ok ? $"已发送温和关闭：「{pname}」" : next.Error);
+                        _lastProcessRev = 0;
+                        await RefreshActiveTabAsync(renewLease: true);
                     };
                     actions.Children.Add(closeBtn);
                 }
@@ -1705,10 +1759,9 @@ public sealed class ControlHubOverlay : UserControl
                     async () =>
                     {
                         var next = await _engine.SendProcessActionAsync(_targetDeviceId, new ProcessActionRequest { Action = "kill", Pid = pid });
-                        _processSnap = next;
-                        _lastProcessRev = next.Rev;
-                        RenderProcessesTab(next);
                         _onToast(next.Ok ? $"已强制结束「{pname}」" : next.Error);
+                        _lastProcessRev = 0;
+                        await RefreshActiveTabAsync(renewLease: true);
                     });
                 actions.Children.Add(killBtn);
             }
@@ -1809,6 +1862,482 @@ public sealed class ControlHubOverlay : UserControl
     private static string FormatMemory(double mb) => mb >= 1024 ? $"{mb / 1024.0:F2} GB" : $"{mb:F0} MB";
 
     private static string FormatRate(double kbps) => kbps >= 1024 ? $"{kbps / 1024.0:F1} MB/s" : $"{kbps:F0} KB/s";
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
+        if (bytes >= 1024L * 1024) return $"{bytes / (1024.0 * 1024):F1} MB";
+        if (bytes >= 1024L) return $"{bytes / 1024.0:F0} KB";
+        return $"{bytes} B";
+    }
+
+    // ==================== Productivity Tools Tab (Clipboard + Streaming File + URL + Whitelisted Actions) ====================
+
+    private void RenderToolsTab(ToolsSnapshot snap)
+    {
+        _procRoot = null;
+        _countdownTimer.Stop();
+
+        if (!snap.Supported)
+        {
+            _toolsRoot = null;
+            _contentBody.Children.Clear();
+            _contentBody.Children.Add(CreateInfoBanner(
+                string.IsNullOrEmpty(snap.Error) ? snap.Note : snap.Error,
+                isWarning: !snap.Ok));
+            return;
+        }
+
+        if (_toolsRoot == null)
+        {
+            _contentBody.Children.Clear();
+            _toolsRoot = BuildToolsTabShell();
+            _contentBody.Children.Add(_toolsRoot);
+        }
+
+        if (_toolsErrorBanner != null)
+        {
+            if (!snap.Ok && !string.IsNullOrEmpty(snap.Error))
+            {
+                _toolsErrorBanner.Child = new TextBlock
+                {
+                    Text = snap.Error,
+                    FontSize = 13,
+                    Foreground = HubUiKit.Solid(Color.FromRgb(255, 214, 214)),
+                    TextWrapping = TextWrapping.Wrap
+                };
+                _toolsErrorBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _toolsErrorBanner.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        if (_toolsClipPreview != null)
+        {
+            _toolsClipPreview.Text = string.IsNullOrWhiteSpace(snap.ClipboardPreview)
+                ? "目标设备剪贴板当前为空或为非文本内容"
+                : snap.ClipboardPreview;
+            _toolsClipPreview.Foreground = HubUiKit.Solid(string.IsNullOrWhiteSpace(snap.ClipboardPreview) ? HubUiKit.InkMuted : HubUiKit.InkPrimary);
+        }
+
+        if (_toolsAutoSyncNote != null && _toolsAutoSyncBtn != null)
+        {
+            bool on = _engine.AutoClipboardSync;
+            _toolsAutoSyncNote.Text = on
+                ? "本机已开启事件驱动剪贴板同步（复制时自动推送给已开启同步的局域网设备，SHA-256 防回环）"
+                : "本机后台自动同步已关闭（默认零监听占用，可随时点击右侧开启或使用上方一键互传）";
+            _toolsAutoSyncBtn.Content = new TextBlock
+            {
+                Text = on ? "自动同步 · 已开启" : "开启自动同步",
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = HubUiKit.Solid(on ? HubUiKit.AccentSage : HubUiKit.InkPrimary),
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            _toolsAutoSyncBtn.Background = HubUiKit.Solid(on ? Color.FromArgb(42, 143, 207, 179) : HubUiKit.BgDeep);
+            _toolsAutoSyncBtn.BorderBrush = HubUiKit.Solid(on ? HubUiKit.AccentSage : HubUiKit.BorderSubtle);
+        }
+
+        if (_toolsFileStatus != null && !_uploadingFile)
+        {
+            var dest = string.IsNullOrEmpty(snap.ReceiveDir) ? "Downloads\\SoundIsle" : snap.ReceiveDir;
+            _toolsFileStatus.Text = $"接收目录：{dest} · 64 KB 流式直写磁盘 + SHA-256 完整性校验";
+        }
+
+        RebuildRecentFilesList(snap.RecentFiles);
+        RebuildQuickActionsGrid(snap.Actions);
+    }
+
+    private StackPanel BuildToolsTabShell()
+    {
+        var root = new StackPanel();
+
+        _toolsErrorBanner = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.DangerBg),
+            BorderBrush = HubUiKit.Solid(HubUiKit.DangerCoral),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(16, 11, 16, 11),
+            Margin = new Thickness(0, 0, 0, 12),
+            Visibility = Visibility.Collapsed
+        };
+        root.Children.Add(_toolsErrorBanner);
+
+        // 1. Clipboard Sync Card
+        var clipCard = CreateSectionCard("跨端剪贴板快传与同步", "一键互传本机与目标电脑的剪贴板，或开启基于事件监听的 SHA-256 防回环自动同步");
+        var clipStack = (StackPanel)clipCard.Child;
+
+        var previewBox = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.BgDeep),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(13, 10, 13, 10),
+            Margin = new Thickness(0, 4, 0, 10)
+        };
+        var prevCol = new StackPanel();
+        prevCol.Children.Add(new TextBlock
+        {
+            Text = "目标设备剪贴板预览",
+            FontSize = 11,
+            Foreground = HubUiKit.Solid(HubUiKit.InkMuted),
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+        _toolsClipPreview = new TextBlock
+        {
+            Text = "正在读取…",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 76,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        prevCol.Children.Add(_toolsClipPreview);
+        previewBox.Child = prevCol;
+        clipStack.Children.Add(previewBox);
+
+        var clipBtnRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        clipBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        clipBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        clipBtnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var pushClipBtn = HubUiKit.CreateActionTile("\uE724", "推送本机剪贴板 → 对方", "读取本机当前剪贴板文字并写入目标电脑");
+        pushClipBtn.Click += async (_, _) =>
+        {
+            var localText = _engine.Tools.ReadClipboardText();
+            if (string.IsNullOrEmpty(localText))
+            {
+                _onToast("本机剪贴板当前为空或不是文本");
+                return;
+            }
+            var res = await _engine.PushClipboardAsync(_targetDeviceId, localText, auto: false);
+            _onToast(res.Ok ? "已将本机剪贴板推送至目标设备" : res.Error);
+            await RefreshActiveTabAsync(renewLease: true);
+        };
+
+        var pullClipBtn = HubUiKit.CreateActionTile("\uE896", "拉取对方剪贴板 → 本机", "读取目标电脑剪贴板并复制到本机立即粘贴");
+        pullClipBtn.Click += async (_, _) =>
+        {
+            var res = await _engine.GetRemoteClipboardAsync(_targetDeviceId);
+            if (!res.Ok) { _onToast(res.Error); return; }
+            if (string.IsNullOrEmpty(res.Text)) { _onToast("目标设备剪贴板当前为空"); return; }
+            _engine.Tools.WriteClipboardText(res.Text);
+            _onToast("已复制目标设备剪贴板到本机");
+        };
+
+        Grid.SetColumn(pushClipBtn, 0); Grid.SetColumn(pullClipBtn, 2);
+        clipBtnRow.Children.Add(pushClipBtn); clipBtnRow.Children.Add(pullClipBtn);
+        clipStack.Children.Add(clipBtnRow);
+
+        // Quick custom text send row
+        var quickTextRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        quickTextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        quickTextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        quickTextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _toolsClipInput = CreateStyledInput("输入任意文字（如验证码、口令、笔记）直接写入对方剪贴板");
+        var sendTextBtn = HubUiKit.CreateExactButton(
+            MakeIconLabel("\uE724", "发送文字", HubUiKit.AccentAmber, HubUiKit.InkPrimary),
+            HubUiKit.AccentAmberSoft, Color.FromArgb(68, 233, 152, 83), Color.FromArgb(95, 233, 152, 83), HubUiKit.AccentAmber,
+            cornerRadius: 11, padding: new Thickness(14, 9, 14, 9), minHeight: 42, tooltip: "直接将输入框文本发送到目标电脑剪贴板");
+        sendTextBtn.Click += async (_, _) =>
+        {
+            var txt = _toolsClipInput?.Text ?? "";
+            if (string.IsNullOrWhiteSpace(txt)) { _onToast("请先输入要发送的文字"); return; }
+            var res = await _engine.PushClipboardAsync(_targetDeviceId, txt, auto: false);
+            if (res.Ok && _toolsClipInput != null) _toolsClipInput.Text = "";
+            _onToast(res.Ok ? "已写入目标设备剪贴板" : res.Error);
+            await RefreshActiveTabAsync(renewLease: true);
+        };
+        var clipInputWrap = WrapInputBox(_toolsClipInput);
+        Grid.SetColumn(clipInputWrap, 0);
+        Grid.SetColumn(sendTextBtn, 2);
+        quickTextRow.Children.Add(clipInputWrap);
+        quickTextRow.Children.Add(sendTextBtn);
+        clipStack.Children.Add(quickTextRow);
+
+        // Local auto clipboard sync toggle bar
+        var syncBar = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.BgDeep),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(13, 9, 13, 9)
+        };
+        var syncGrid = new Grid();
+        syncGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        syncGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _toolsAutoSyncNote = new TextBlock
+        {
+            FontSize = 11.5,
+            Foreground = HubUiKit.Solid(HubUiKit.InkSecondary),
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        _toolsAutoSyncBtn = HubUiKit.CreateExactButton(
+            new TextBlock { Text = "开启自动同步", FontSize = 12.5, FontWeight = FontWeights.SemiBold },
+            HubUiKit.BgDeep, HubUiKit.BgCardHover, HubUiKit.BgCardPressed, HubUiKit.BorderSubtle,
+            cornerRadius: 10, padding: new Thickness(13, 7, 13, 7), minHeight: 38,
+            tooltip: "开关本机的局域网后台剪贴板自动同步");
+        _toolsAutoSyncBtn.Click += async (_, _) =>
+        {
+            bool nextState = !_engine.AutoClipboardSync;
+            _engine.SaveAutoClipboardSync(nextState);
+            _onToast(nextState ? "已开启后台自动剪贴板同步（事件驱动防回环）" : "已关闭后台自动剪贴板同步");
+            await RefreshActiveTabAsync(renewLease: true);
+        };
+        Grid.SetColumn(_toolsAutoSyncNote, 0); Grid.SetColumn(_toolsAutoSyncBtn, 1);
+        syncGrid.Children.Add(_toolsAutoSyncNote); syncGrid.Children.Add(_toolsAutoSyncBtn);
+        syncBar.Child = syncGrid;
+        clipStack.Children.Add(syncBar);
+        root.Children.Add(clipCard);
+
+        // 2. Remote Open URL Card
+        var urlCard = CreateSectionCard("推送网址到目标电脑浏览器", "安全护栏：仅放行 http:// 与 https:// 网页链接，一键在对方默认浏览器中打开");
+        var urlStack = (StackPanel)urlCard.Child;
+        var urlRow = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _toolsUrlInput = CreateStyledInput("输入网址，如 https://github.com");
+        var urlInputWrap = WrapInputBox(_toolsUrlInput);
+        var openUrlBtn = HubUiKit.CreateExactButton(
+            MakeIconLabel("\uE774", "打开网页", HubUiKit.AccentAmber, HubUiKit.InkPrimary),
+            HubUiKit.AccentAmberSoft, Color.FromArgb(68, 233, 152, 83), Color.FromArgb(95, 233, 152, 83), HubUiKit.AccentAmber,
+            cornerRadius: 11, padding: new Thickness(13, 9, 13, 9), minHeight: 42, tooltip: "在目标电脑默认浏览器打开该链接");
+        openUrlBtn.Click += async (_, _) =>
+        {
+            var raw = _toolsUrlInput?.Text.Trim() ?? "";
+            var res = await _engine.SendOpenUrlAsync(_targetDeviceId, raw);
+            if (res.Ok && _toolsUrlInput != null) _toolsUrlInput.Text = "";
+            _onToast(res.Ok ? res.Message : res.Error);
+        };
+
+        var clipUrlBtn = HubUiKit.CreateExactButton(
+            new TextBlock { Text = "发剪贴板链接", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = HubUiKit.Solid(HubUiKit.InkPrimary) },
+            HubUiKit.BgDeep, HubUiKit.BgCardHover, HubUiKit.BgCardPressed, HubUiKit.BorderSubtle,
+            cornerRadius: 11, padding: new Thickness(12, 9, 12, 9), minHeight: 42, tooltip: "直接读取本机剪贴板中的网址并在目标电脑打开");
+        clipUrlBtn.Click += async (_, _) =>
+        {
+            var clip = _engine.Tools.ReadClipboardText().Trim();
+            if (!clip.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !clip.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                _onToast("本机剪贴板中未检测到 http/https 网址");
+                return;
+            }
+            var res = await _engine.SendOpenUrlAsync(_targetDeviceId, clip);
+            _onToast(res.Ok ? res.Message : res.Error);
+        };
+
+        Grid.SetColumn(urlInputWrap, 0); Grid.SetColumn(openUrlBtn, 2); Grid.SetColumn(clipUrlBtn, 4);
+        urlRow.Children.Add(urlInputWrap); urlRow.Children.Add(openUrlBtn); urlRow.Children.Add(clipUrlBtn);
+        urlStack.Children.Add(urlRow);
+        root.Children.Add(urlCard);
+
+        // 3. Streaming Chunked File Transfer Card
+        var fileCard = CreateSectionCard("流式快传文件（零内存暴涨）", "以 64 KB 分块直写目标电脑 Downloads/SoundIsle 目录，自动完成 SHA-256 校验");
+        var fileStack = (StackPanel)fileCard.Child;
+
+        var sendFileBtn = HubUiKit.CreateActionTile("\uE898", "选择文件发送到目标电脑", "支持大文件流式传输（单文件上限 4GB），不占额外内存", active: true);
+        sendFileBtn.Margin = new Thickness(0, 4, 0, 8);
+        sendFileBtn.Click += async (_, _) =>
+        {
+            if (_uploadingFile) { _onToast("当前有文件正在传输中，请稍候"); return; }
+            var dlg = new Microsoft.Win32.OpenFileDialog { Title = "选择要发送到目标电脑的文件" };
+            if (dlg.ShowDialog() != true) return;
+            _uploadingFile = true;
+            if (_toolsFileStatus != null) _toolsFileStatus.Text = $"正在流式发送：{System.IO.Path.GetFileName(dlg.FileName)} …";
+            try
+            {
+                var res = await _engine.SendFileStreamAsync(_targetDeviceId, dlg.FileName);
+                _onToast(res.Ok ? $"{res.Message}（{FormatBytes(res.SizeBytes)}）" : res.Error);
+            }
+            finally
+            {
+                _uploadingFile = false;
+                await RefreshActiveTabAsync(renewLease: true);
+            }
+        };
+        fileStack.Children.Add(sendFileBtn);
+
+        _toolsFileStatus = new TextBlock
+        {
+            FontSize = 11.5,
+            Foreground = HubUiKit.Solid(HubUiKit.InkMuted),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        fileStack.Children.Add(_toolsFileStatus);
+
+        _toolsRecentFilesPanel = new StackPanel();
+        fileStack.Children.Add(_toolsRecentFilesPanel);
+        root.Children.Add(fileCard);
+
+        // 4. Host-Whitelisted Quick Actions Card
+        var actCard = CreateSectionCard("本机白名单快捷指令", "所有快捷指令均严格限定在目标电脑本机白名单内，绝不暴露远程 Shell");
+        var actStack = (StackPanel)actCard.Child;
+        _toolsActionsGrid = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        _toolsActionsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _toolsActionsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        _toolsActionsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actStack.Children.Add(_toolsActionsGrid);
+        root.Children.Add(actCard);
+
+        return root;
+    }
+
+    private void RebuildRecentFilesList(List<ReceivedFileRecord> files)
+    {
+        if (_toolsRecentFilesPanel == null) return;
+        _toolsRecentFilesPanel.Children.Clear();
+        if (files.Count == 0) return;
+
+        _toolsRecentFilesPanel.Children.Add(new TextBlock
+        {
+            Text = "目标设备最近收到的文件",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = HubUiKit.Solid(HubUiKit.InkSecondary),
+            Margin = new Thickness(0, 2, 0, 6)
+        });
+        foreach (var f in files.Take(5))
+        {
+            var row = new Border
+            {
+                Background = HubUiKit.Solid(HubUiKit.BgDeep),
+                BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(11, 7, 11, 7),
+                Margin = new Thickness(0, 0, 0, 6),
+                Child = new TextBlock
+                {
+                    Text = $"{f.FileName}  ·  {FormatBytes(f.SizeBytes)}{(string.IsNullOrEmpty(f.SenderAlias) ? "" : $"  ·  来自 {f.SenderAlias}")}",
+                    FontSize = 12,
+                    Foreground = HubUiKit.Solid(HubUiKit.InkPrimary),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                }
+            };
+            _toolsRecentFilesPanel.Children.Add(row);
+        }
+    }
+
+    private void RebuildQuickActionsGrid(List<QuickActionItem> actions)
+    {
+        if (_toolsActionsGrid == null) return;
+        _toolsActionsGrid.Children.Clear();
+        _toolsActionsGrid.RowDefinitions.Clear();
+
+        int rows = (actions.Count + 1) / 2;
+        for (int r = 0; r < rows; r++)
+        {
+            _toolsActionsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            if (r < rows - 1) _toolsActionsGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) });
+        }
+
+        for (int i = 0; i < actions.Count; i++)
+        {
+            var act = actions[i];
+            string glyph = act.Id switch
+            {
+                "open_downloads" => "\uE8B7",
+                "show_desktop" or "open_desktop" => "\uE7F4",
+                "empty_clipboard" => "\uE74D",
+                "open_sound_settings" => "\uE767",
+                "open_display_settings" => "\uE7F8",
+                "open_network_settings" => "\uE701",
+                _ => "\uE945"
+            };
+            var tile = HubUiKit.CreateActionTile(glyph, act.Name, act.Subtitle);
+            var aid = act.Id;
+            tile.Click += async (_, _) =>
+            {
+                var res = await _engine.RunQuickActionAsync(_targetDeviceId, aid);
+                _onToast(res.Ok ? res.Message : res.Error);
+                if (aid == "empty_clipboard") await RefreshActiveTabAsync(renewLease: true);
+            };
+            PlaceInGrid(_toolsActionsGrid, tile, i / 2, i % 2);
+        }
+    }
+
+    private static TextBox CreateStyledInput(string tooltip) => new()
+    {
+        FontSize = 13,
+        Foreground = HubUiKit.Solid(HubUiKit.InkPrimary),
+        CaretBrush = HubUiKit.Solid(HubUiKit.AccentAmber),
+        Background = System.Windows.Media.Brushes.Transparent,
+        BorderThickness = new Thickness(0),
+        VerticalContentAlignment = VerticalAlignment.Center,
+        ToolTip = tooltip
+    };
+
+    private static Border WrapInputBox(TextBox box)
+    {
+        var placeholder = new TextBlock
+        {
+            Text = box.ToolTip as string ?? "",
+            FontSize = 12.5,
+            Foreground = HubUiKit.Solid(HubUiKit.InkMuted),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed
+        };
+        box.TextChanged += (_, _) =>
+            placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
+        var g = new Grid();
+        g.Children.Add(placeholder);
+        g.Children.Add(box);
+        return new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.BgDeep),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(12, 0, 12, 0),
+            Height = 42,
+            Child = g
+        };
+    }
+
+    private static Style CreateSleekScrollBarStyle()
+    {
+        return (Style)XamlReader.Parse("""
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                   TargetType="ScrollBar">
+                <Setter Property="Width" Value="7"/>
+                <Setter Property="MinWidth" Value="7"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ScrollBar">
+                            <Grid Background="Transparent">
+                                <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                    <Track.Thumb>
+                                        <Thumb Cursor="Hand">
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType="Thumb">
+                                                    <Border Background="#527B96BA" CornerRadius="3" Margin="2,2,0,2"/>
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            """);
+    }
 
     private void TickPendingPowerCountdown()
     {

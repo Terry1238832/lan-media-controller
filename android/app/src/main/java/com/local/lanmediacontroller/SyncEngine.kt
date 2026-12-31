@@ -599,6 +599,7 @@ object SyncEngine {
             }
             route == "/api/lmc/v2/display" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"Android 设备不支持远程关机或系统锁屏，请切换到 Windows / Mac 设备控制。\"}"
             route == "/api/lmc/v2/processes" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"Android 系统权限限制无法枚举其他应用进程，请切换到 Windows / Mac 设备管理任务。\"}"
+            route == "/api/lmc/v2/tools" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"请切换到 Windows 或 Mac 设备互传剪贴板、文件、网页链接与快捷指令。\"}"
             else -> 404 to "{\"ok\":false,\"error\":\"未知控制接口\"}"
         }
     }
@@ -812,6 +813,163 @@ object SyncEngine {
         }
     }
 
+    fun fetchToolsSnapshot(targetDeviceId: String, onResult: (ToolsSnapshot) -> Unit) {
+        ioExecutor.execute {
+            if (targetDeviceId == deviceId) {
+                onResult(
+                    ToolsSnapshot(
+                        ok = true,
+                        supported = false,
+                        note = "请切换到局域网 Windows 或 Mac 设备，即可互传剪贴板、流式发送文件、在电脑浏览器打开链接并触发电脑本机快捷指令。"
+                    )
+                )
+                return@execute
+            }
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ToolsSnapshot(ok = false, supported = false, error = "设备离线或未找到地址"))
+                return@execute
+            }
+            val json = sendV2Http("GET", ep.first, ep.second, "/api/lmc/v2/tools")
+            onResult(
+                if (json != null) ToolsSnapshot.fromJson(json)
+                else ToolsSnapshot(ok = false, supported = false, error = "该设备暂不支持效率工具（请更新至 5.0-alpha.3）")
+            )
+        }
+    }
+
+    fun fetchRemoteClipboard(targetDeviceId: String, onResult: (ClipboardSnapshot) -> Unit) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ClipboardSnapshot(ok = false, supported = false, error = "请先选择在线电脑设备"))
+                return@execute
+            }
+            val json = sendV2Http("GET", ep.first, ep.second, "/api/lmc/v2/tools/clipboard")
+            onResult(if (json != null) ClipboardSnapshot.fromJson(json) else ClipboardSnapshot(ok = false, supported = false, error = "读取对方剪贴板失败"))
+        }
+    }
+
+    fun pushClipboard(targetDeviceId: String, text: String, onResult: (ClipboardSnapshot) -> Unit) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ClipboardSnapshot(ok = false, supported = false, error = "请先选择在线电脑设备"))
+                return@execute
+            }
+            val hash = sha256Hex(text.toByteArray(Charsets.UTF_8))
+            val body = JSONObject().apply {
+                put("text", text)
+                put("hash", hash)
+                put("sourceDeviceId", deviceId)
+                put("sourceAlias", deviceName)
+                put("auto", false)
+            }.toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/tools/clipboard", body)
+            onResult(if (json != null) ClipboardSnapshot.fromJson(json) else ClipboardSnapshot(ok = false, supported = false, error = "推送剪贴板失败"))
+        }
+    }
+
+    fun sendOpenUrl(targetDeviceId: String, url: String, onResult: (ToolActionResult) -> Unit) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ToolActionResult(ok = false, error = "请先选择在线电脑设备"))
+                return@execute
+            }
+            val body = JSONObject().put("url", url).toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/tools/open-url", body)
+            onResult(if (json != null) ToolActionResult.fromJson(json) else ToolActionResult(ok = false, error = "发送网页链接失败"))
+        }
+    }
+
+    fun runQuickAction(targetDeviceId: String, actionId: String, onResult: (ToolActionResult) -> Unit) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ToolActionResult(ok = false, error = "请先选择在线电脑设备"))
+                return@execute
+            }
+            val body = JSONObject().put("actionId", actionId).toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/tools/actions/run", body)
+            onResult(if (json != null) ToolActionResult.fromJson(json) else ToolActionResult(ok = false, error = "执行快捷指令失败"))
+        }
+    }
+
+    fun sendFileFromUri(
+        context: Context,
+        targetDeviceId: String,
+        uri: android.net.Uri,
+        displayName: String,
+        onResult: (ToolActionResult) -> Unit
+    ) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ToolActionResult(ok = false, error = "设备离线或未找到地址"))
+                return@execute
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                // Pass 1: stream file in 64 KB chunks to compute exact byte size + SHA-256 without loading into RAM
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                var totalBytes = 0L
+                val buf = ByteArray(65536)
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                        totalBytes += n
+                    }
+                } ?: run {
+                    onResult(ToolActionResult(ok = false, error = "无法读取所选文件"))
+                    return@execute
+                }
+                val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                val encName = java.net.URLEncoder.encode(displayName.ifBlank { "received-file.bin" }, "UTF-8").replace("+", "%20")
+                val encSender = java.net.URLEncoder.encode(deviceName, "UTF-8").replace("+", "%20")
+
+                // Pass 2: stream directly over HTTP using fixed-length streaming mode (zero RAM buffering)
+                conn = (URL("http://${ep.first}:${ep.second}/api/lmc/v2/tools/file").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4000
+                    readTimeout = 120_000
+                    doOutput = true
+                    setFixedLengthStreamingMode(totalBytes)
+                    setRequestProperty(CLIENT_HEADER_NAME, CLIENT_HEADER_VALUE)
+                    setRequestProperty("Content-Type", "application/octet-stream")
+                    setRequestProperty("X-LMC-Filename", encName)
+                    setRequestProperty("X-LMC-Sha256", shaHex)
+                    setRequestProperty("X-LMC-Sender", encSender)
+                }
+                conn.outputStream.use { out ->
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.flush()
+                }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+                val parsed = if (text.isNotBlank()) ToolActionResult.fromJson(JSONObject(text)) else null
+                onResult(parsed ?: ToolActionResult(ok = conn.responseCode in 200..299, message = "已发送文件：$displayName", sizeBytes = totalBytes))
+            } catch (e: Exception) {
+                onResult(ToolActionResult(ok = false, error = "发送文件失败：${e.message ?: "网络异常"}"))
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     private fun ingestAnnouncementJson(raw: String, senderIp: String, replyIfAnnounce: Boolean): String? {
         return try {
             val obj = JSONObject(raw)
@@ -843,6 +1001,14 @@ object SyncEngine {
             val rawPlayer = PlayerState.fromJson(obj.optJSONObject("player"))
             val rawSources = PlayerState.listFromJson(obj.optJSONArray("sources"))
             val announce = obj.optBoolean("announce", false)
+            val protoRev = obj.optInt("protocolRev", 3)
+            val caps = ArrayList<String>()
+            obj.optJSONArray("capabilities")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val c = arr.optString(i, "").trim()
+                    if (c.isNotEmpty()) caps.add(c)
+                }
+            }
 
             fun findPrev(incoming: PlayerState, existing: DeviceRecord?): PlayerState? {
                 if (existing == null) return null
@@ -885,6 +1051,8 @@ object SyncEngine {
                         port = effPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
+                        protocolRev = protoRev,
+                        capabilities = if (caps.isNotEmpty()) caps else existing.capabilities,
                         player = player,
                         sources = sources
                     )
@@ -902,6 +1070,8 @@ object SyncEngine {
                         port = effPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
+                        protocolRev = protoRev,
+                        capabilities = caps,
                         player = player,
                         sources = sources
                     )

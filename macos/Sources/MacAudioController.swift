@@ -11,6 +11,8 @@ final class MacAudioController {
     private let lock = NSLock()
     private let virtualMainVolumeSelector: AudioObjectPropertySelector = 0x766D7663 // 'vmvc'
     private var blockedScriptBundles: Set<String> = []
+    private var cachedPlayerSessions: [AudioSessionInfo] = []
+    private var playerSessionsCachedAtMs: Int64 = 0
 
     func getSnapshot() -> AudioSnapshot {
         lock.lock()
@@ -42,10 +44,12 @@ final class MacAudioController {
                 err = "无效的音频设备 ID"
             }
         case "setsessionvolume":
+            playerSessionsCachedAtMs = 0
             if !setPlayerAppVolume(bundleId: req.sessionId, volume: max(0, min(1, req.value))) {
                 err = "无法调节该播放器音量（请在系统设置中允许自动化权限）"
             }
         case "setsessionmute":
+            playerSessionsCachedAtMs = 0
             if !setPlayerAppVolume(bundleId: req.sessionId, volume: req.muted ? 0 : 0.8) {
                 err = "无法静音该播放器"
             }
@@ -282,6 +286,10 @@ final class MacAudioController {
     // MARK: - Optional Running Scriptable Player Volumes (Apple Music / Spotify / VLC)
 
     private func listScriptablePlayerVolumes() -> [AudioSessionInfo] {
+        let now = nowMillis()
+        if playerSessionsCachedAtMs > 0 && now - playerSessionsCachedAtMs < 6_000 {
+            return cachedPlayerSessions
+        }
         let apps: [(bundleId: String, name: String, script: String, scale: Double)] = [
             ("com.apple.Music", "Apple Music", "tell application id \"com.apple.Music\" to return sound volume", 100.0),
             ("com.spotify.client", "Spotify", "tell application id \"com.spotify.client\" to return sound volume", 100.0),
@@ -312,6 +320,8 @@ final class MacAudioController {
                 ))
             }
         }
+        cachedPlayerSessions = out
+        playerSessionsCachedAtMs = now
         return out
     }
 
@@ -348,9 +358,11 @@ final class MacAudioController {
         proc.standardError = errPipe
         do {
             try proc.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let out = String(data: outData, encoding: .utf8) ?? ""
+            let err = String(data: errData, encoding: .utf8) ?? ""
             return (proc.terminationStatus, out, err)
         } catch {
             return (-1, "", error.localizedDescription)

@@ -3,6 +3,7 @@ import AVFoundation
 import MediaPlayer
 import Network
 import UIKit
+import CryptoKit
 import Darwin
 
 // MARK: - Unified LMC v3.0 LocalSend-Style Models (Byte-for-byte compatible with macOS / Windows / Android)
@@ -1319,6 +1320,116 @@ final class MediaRemoteBridge: ObservableObject {
         let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
         let res: ProcessSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/processes/action", payload: action)
         return res ?? ProcessSnapshot(ok: false, error: "进程操作发送失败", supported: false)
+    }
+
+    func fetchToolsSnapshot(targetDeviceId: String) async -> ToolsSnapshot {
+        if targetDeviceId == deviceId {
+            return ToolsSnapshot(
+                ok: true,
+                error: "",
+                supported: false,
+                note: "请切换到局域网 Windows 或 Mac 设备，即可互传剪贴板、流式发送文件、推网页链接到电脑浏览器并触发本机快捷指令。",
+                updatedAt: iosNowMillis()
+            )
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolsSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolsSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/tools", payload: Optional<LeaseRequest>.none)
+        return res ?? ToolsSnapshot(ok: false, error: "该设备暂不支持效率工具（请更新至 5.0-alpha.3）", supported: false)
+    }
+
+    func fetchRemoteClipboard(targetDeviceId: String) async -> ClipboardSnapshot {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ClipboardSnapshot(ok: false, error: "请先选择局域网电脑设备", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ClipboardSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/clipboard", payload: Optional<LeaseRequest>.none)
+        return res ?? ClipboardSnapshot(ok: false, error: "读取对方剪贴板失败", supported: false)
+    }
+
+    func pushClipboard(targetDeviceId: String, text: String, auto: Bool = false) async -> ClipboardSnapshot {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ClipboardSnapshot(ok: false, error: "请先选择局域网电脑设备", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let hash = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let req = ClipboardPushRequest(text: text, hash: hash, sourceDeviceId: deviceId, sourceAlias: deviceName, auto: auto)
+        let res: ClipboardSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/clipboard", payload: req)
+        return res ?? ClipboardSnapshot(ok: false, error: "推送剪贴板失败", supported: false)
+    }
+
+    func sendOpenUrl(targetDeviceId: String, url: String) async -> ToolActionResult {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "请先选择局域网电脑设备")
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolActionResult? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/open-url", payload: OpenUrlRequest(url: url))
+        return res ?? ToolActionResult(ok: false, error: "发送网页链接失败")
+    }
+
+    func runQuickAction(targetDeviceId: String, actionId: String) async -> ToolActionResult {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "请先选择局域网电脑设备")
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ToolActionResult? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/tools/actions/run", payload: ToolRunRequest(actionId: actionId))
+        return res ?? ToolActionResult(ok: false, error: "触发快捷指令失败")
+    }
+
+    func sendFile(targetDeviceId: String, fileURL: URL) async -> ToolActionResult {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ToolActionResult(ok: false, error: "请先选择局域网电脑设备")
+        }
+        let scoped = fileURL.startAccessingSecurityScopedResource()
+        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.int64Value else {
+            return ToolActionResult(ok: false, error: "无法读取所选文件")
+        }
+
+        let shaHex = await Task.detached(priority: .utility) { () -> String in
+            guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return "" }
+            defer { try? fh.close() }
+            var hasher = SHA256()
+            while true {
+                let chunk = (try? fh.read(upToCount: 65536)) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
+
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        guard let url = URL(string: "http://\(peer.ip):\(port)/api/lmc/v2/tools/file") else {
+            return ToolActionResult(ok: false, error: "无效的目标地址")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(ControlProtocol.clientHeaderValue, forHTTPHeaderField: ControlProtocol.clientHeaderName)
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(String(fileSize), forHTTPHeaderField: "Content-Length")
+        req.setValue(fileURL.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "file.bin", forHTTPHeaderField: "X-LMC-Filename")
+        req.setValue(shaHex, forHTTPHeaderField: "X-LMC-Sha256")
+        req.setValue(deviceName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "iPhone", forHTTPHeaderField: "X-LMC-Sender")
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 600
+        let uploader = URLSession(configuration: cfg)
+        defer { uploader.invalidateAndCancel() }
+
+        do {
+            let (data, _) = try await uploader.upload(for: req, fromFile: fileURL)
+            if let parsed = try? JSONDecoder().decode(ToolActionResult.self, from: data) {
+                return parsed
+            }
+            return ToolActionResult(ok: true, message: "已发送文件：\(fileURL.lastPathComponent)", sizeBytes: fileSize)
+        } catch {
+            return ToolActionResult(ok: false, error: "发送文件失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - Unified Ingestion

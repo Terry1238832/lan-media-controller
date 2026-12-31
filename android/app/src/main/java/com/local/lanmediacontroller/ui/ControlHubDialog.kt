@@ -3,13 +3,18 @@ package com.local.lanmediacontroller.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -31,6 +36,7 @@ import kotlin.math.roundToInt
 class ControlHubDialog(
     private val activity: Activity,
     initialDeviceId: String,
+    private val onRequestFilePick: () -> Unit = {},
     private val onDismissed: () -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -40,11 +46,13 @@ class ControlHubDialog(
     private var audioSnap: AudioSnapshot? = null
     private var displaySnap: DisplayPowerSnapshot? = null
     private var processSnap: ProcessSnapshot? = null
+    private var toolsSnap: ToolsSnapshot? = null
     private var lastProcessRev: Long = 0L
     private var procSort: String = "cpu"
     private var procQuery: String = ""
     private var procAppsOnly: Boolean = false
     private var showLaunchDrawer: Boolean = false
+    private var sendingFile: Boolean = false
     private var sliderLockUntilMs: Long = 0L
     private var lastSliderSentMs: Long = 0L
     private var showing = false
@@ -56,6 +64,15 @@ class ControlHubDialog(
     private var procLaunchSlot: LinearLayout? = null
     private var procListHeader: TextView? = null
     private var procListSlot: LinearLayout? = null
+
+    private var toolsRoot: LinearLayout? = null
+    private var toolsBannerSlot: LinearLayout? = null
+    private var toolsClipPreview: TextView? = null
+    private var toolsClipInput: EditText? = null
+    private var toolsUrlInput: EditText? = null
+    private var toolsFileStatus: TextView? = null
+    private var toolsRecentSlot: LinearLayout? = null
+    private var toolsActionsSlot: LinearLayout? = null
 
     private val searchDebounce = Runnable {
         if (!showing || activeTab != "processes") return@Runnable
@@ -85,7 +102,12 @@ class ControlHubDialog(
         override fun run() {
             if (!showing) return
             refreshActiveTab(renew = true)
-            main.postDelayed(this, if (activeTab == "processes") 2500L else 3000L)
+            val delay = when (activeTab) {
+                "processes" -> 2500L
+                "tools" -> 5000L
+                else -> 3000L
+            }
+            main.postDelayed(this, delay)
         }
     }
 
@@ -117,6 +139,7 @@ class ControlHubDialog(
             main.removeCallbacks(leasePoller)
             main.removeCallbacks(searchDebounce)
             procRoot = null
+            toolsRoot = null
             SyncEngine.releaseLease(targetId)
             onDismissed()
         }
@@ -244,8 +267,10 @@ class ControlHubDialog(
                 audioSnap = null
                 displaySnap = null
                 processSnap = null
+                toolsSnap = null
                 lastProcessRev = 0L
                 procRoot = null
+                toolsRoot = null
                 SyncEngine.releaseLease(prev)
                 rebuildDevices()
                 renderLoading()
@@ -261,9 +286,10 @@ class ControlHubDialog(
 
     private fun rebuildTabs() {
         tabBar.removeAllViews()
-        addTab("audio", "音频混音", addGap = true)
-        addTab("processes", "任务管理", addGap = true)
-        addTab("display", "屏幕电源", addGap = false)
+        addTab("audio", "音频", addGap = true)
+        addTab("processes", "任务", addGap = true)
+        addTab("display", "屏电", addGap = true)
+        addTab("tools", "工具", addGap = false)
     }
 
     private fun addTab(id: String, title: String, addGap: Boolean) {
@@ -278,6 +304,7 @@ class ControlHubDialog(
             activeTab = id
             lastProcessRev = 0L
             procRoot = null
+            toolsRoot = null
             rebuildTabs()
             renderLoading()
             refreshActiveTab(renew = true)
@@ -333,6 +360,14 @@ class ControlHubDialog(
                     processSnap = snap
                     lastProcessRev = snap.rev
                     renderProcessesTab(snap)
+                }
+            }
+        } else if (tab == "tools") {
+            SyncEngine.fetchToolsSnapshot(tid) { snap ->
+                main.post {
+                    if (!showing || targetId != tid || activeTab != "tools") return@post
+                    toolsSnap = snap
+                    renderToolsTab(snap)
                 }
             }
         } else {
@@ -410,6 +445,7 @@ class ControlHubDialog(
 
     private fun renderAudioTab(snap: AudioSnapshot) {
         procRoot = null
+        toolsRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -540,6 +576,7 @@ class ControlHubDialog(
 
     private fun renderDisplayTab(snap: DisplayPowerSnapshot) {
         procRoot = null
+        toolsRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -693,6 +730,7 @@ class ControlHubDialog(
     // ==================== Task Manager Tab (Persistent Search Input + Virtual Refresh) ====================
 
     private fun renderProcessesTab(snap: ProcessSnapshot) {
+        toolsRoot = null
         if (!snap.supported) {
             procRoot = null
             bodyStack.removeAllViews()
@@ -1037,12 +1075,11 @@ class ControlHubDialog(
         SyncEngine.sendProcessAction(targetId, action, pid = pid, appId = appId) { next ->
             main.post {
                 if (!showing) return@post
-                if (activeTab == "processes") {
-                    processSnap = next
-                    lastProcessRev = next.rev
-                    renderProcessesTab(next)
-                }
                 Toast.makeText(activity, if (next.ok) okToast else next.error, Toast.LENGTH_SHORT).show()
+                if (activeTab == "processes") {
+                    lastProcessRev = 0L
+                    refreshActiveTab(renew = true)
+                }
             }
         }
     }
@@ -1062,6 +1099,269 @@ class ControlHubDialog(
 
     private fun formatMemory(mb: Double): String = if (mb >= 1024.0) String.format("%.2f GB", mb / 1024.0) else String.format("%.0f MB", mb)
     private fun formatRate(kbps: Double): String = if (kbps >= 1024.0) String.format("%.1f MB/s", kbps / 1024.0) else String.format("%.0f KB/s", kbps)
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1_073_741_824L -> String.format("%.2f GB", bytes / 1_073_741_824.0)
+        bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1024L -> String.format("%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    // ==================== Productivity Tools Tab (Clipboard + Streaming File + URL + Whitelisted Actions) ====================
+
+    fun onFilePicked(uri: Uri) {
+        if (!showing || sendingFile) return
+        val name = queryDisplayName(uri)
+        sendingFile = true
+        toolsFileStatus?.text = "正在 64KB 流式发送：$name …"
+        SyncEngine.sendFileFromUri(activity, targetId, uri, name) { res ->
+            main.post {
+                sendingFile = false
+                if (!showing) return@post
+                Toast.makeText(activity, if (res.ok) "${res.message}（${formatBytes(res.sizeBytes)}）" else res.error, Toast.LENGTH_LONG).show()
+                refreshActiveTab(renew = true)
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        runCatching {
+            activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return c.getString(idx) ?: "received-file.bin"
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "received-file.bin" } ?: "received-file.bin"
+    }
+
+    private fun readLocalClipboard(): String {
+        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+        val clip = cm.primaryClip ?: return ""
+        if (clip.itemCount <= 0) return ""
+        return clip.getItemAt(0).coerceToText(activity)?.toString() ?: ""
+    }
+
+    private fun writeLocalClipboard(text: String) {
+        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("SoundIsle", text))
+    }
+
+    private fun renderToolsTab(snap: ToolsSnapshot) {
+        procRoot = null
+        if (!snap.supported) {
+            toolsRoot = null
+            bodyStack.removeAllViews()
+            addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
+            return
+        }
+
+        if (toolsRoot == null) {
+            bodyStack.removeAllViews()
+            val root = buildToolsTabShell()
+            toolsRoot = root
+            bodyStack.addView(root, MATCH_PARENT, WRAP_CONTENT)
+        }
+
+        toolsBannerSlot?.let { slot ->
+            slot.removeAllViews()
+            if (!snap.ok && snap.error.isNotEmpty()) {
+                slot.addView(makeBannerView(snap.error, warning = true), MATCH_PARENT, WRAP_CONTENT)
+            }
+        }
+
+        toolsClipPreview?.apply {
+            text = snap.clipboardPreview.ifBlank { "目标设备剪贴板当前为空或非文本" }
+            setTextColor(if (snap.clipboardPreview.isBlank()) inkMuted else inkPrimary)
+        }
+
+        if (!sendingFile) {
+            toolsFileStatus?.text = "接收目录：${snap.receiveDir.ifBlank { "Downloads/SoundIsle" }} · 64KB 流式直写 + SHA-256 校验"
+        }
+
+        toolsRecentSlot?.let { slot ->
+            slot.removeAllViews()
+            if (snap.recentFiles.isNotEmpty()) {
+                slot.addView(TextView(activity).apply {
+                    text = "目标设备最近收到的文件"
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(inkSecondary)
+                    setPadding(0, dp(4), 0, dp(6))
+                })
+                for (f in snap.recentFiles.take(5)) {
+                    slot.addView(TextView(activity).apply {
+                        text = "${f.fileName}  ·  ${formatBytes(f.sizeBytes)}"
+                        textSize = 12f
+                        setTextColor(inkPrimary)
+                        setSingleLine()
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(dp(11), dp(8), dp(11), dp(8))
+                        background = GradientDrawable().apply {
+                            setColor(bgDeep)
+                            setStroke(dp(1), borderSubtle)
+                            cornerRadius = dp(10).toFloat()
+                        }
+                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+                }
+            }
+        }
+
+        toolsActionsSlot?.let { slot ->
+            slot.removeAllViews()
+            for (act in snap.actions) {
+                val tile = makeActionTile(act.name, act.subtitle) {
+                    SyncEngine.runQuickAction(targetId, act.id) { res ->
+                        main.post {
+                            if (!showing) return@post
+                            Toast.makeText(activity, if (res.ok) res.message else res.error, Toast.LENGTH_SHORT).show()
+                            if (act.id == "empty_clipboard") refreshActiveTab(renew = true)
+                        }
+                    }
+                }
+                slot.addView(tile, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
+        }
+    }
+
+    private fun buildToolsTabShell(): LinearLayout {
+        val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        toolsBannerSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(toolsBannerSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        fun cardBox(title: String, sub: String): LinearLayout {
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = GradientDrawable().apply {
+                    setColor(bgCard)
+                    setStroke(dp(1), borderSubtle)
+                    cornerRadius = dp(16).toFloat()
+                }
+            }
+            card.addView(TextView(activity).apply { text = title; textSize = 15.5f; setTypeface(null, Typeface.BOLD); setTextColor(inkPrimary) })
+            card.addView(TextView(activity).apply { text = sub; textSize = 12f; setTextColor(inkSecondary); setPadding(0, dp(3), 0, dp(10)) })
+            root.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+            return card
+        }
+
+        // 1. Clipboard Card
+        val clipCard = cardBox("跨端剪贴板快传", "一键在手机与电脑之间互传剪贴板文字，自动做 SHA-256 防回环去重")
+        toolsClipPreview = TextView(activity).apply {
+            text = "正在读取…"
+            textSize = 13f
+            setTextColor(inkPrimary)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply { setColor(bgDeep); setStroke(dp(1), borderSubtle); cornerRadius = dp(11).toFloat() }
+        }
+        clipCard.addView(toolsClipPreview, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        val clipBtnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val pushBtn = makePillButton("推本机 → 电脑", accentAmberSoft, accentAmber, accentAmber) {
+            val txt = readLocalClipboard()
+            if (txt.isEmpty()) { Toast.makeText(activity, "手机剪贴板为空", Toast.LENGTH_SHORT).show(); return@makePillButton }
+            SyncEngine.pushClipboard(targetId, txt) { res ->
+                main.post {
+                    if (!showing) return@post
+                    Toast.makeText(activity, if (res.ok) "已推送到电脑剪贴板" else res.error, Toast.LENGTH_SHORT).show()
+                    refreshActiveTab(renew = true)
+                }
+            }
+        }
+        val pullBtn = makePillButton("拉电脑 → 本机", bgDeep, borderSubtle, inkPrimary) {
+            SyncEngine.fetchRemoteClipboard(targetId) { res ->
+                main.post {
+                    if (!showing) return@post
+                    if (!res.ok) Toast.makeText(activity, res.error, Toast.LENGTH_SHORT).show()
+                    else if (res.text.isEmpty()) Toast.makeText(activity, "电脑剪贴板为空", Toast.LENGTH_SHORT).show()
+                    else { writeLocalClipboard(res.text); Toast.makeText(activity, "已复制电脑剪贴板到手机", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        clipBtnRow.addView(pushBtn, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+        clipBtnRow.addView(pullBtn, LinearLayout.LayoutParams(0, dp(46), 1f))
+        clipCard.addView(clipBtnRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        val quickRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        toolsClipInput = EditText(activity).apply {
+            hint = "输入文字直接写入电脑剪贴板"
+            setHintTextColor(inkMuted); setTextColor(inkPrimary); textSize = 13.5f; setSingleLine()
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply { setColor(bgDeep); setStroke(dp(1), borderSubtle); cornerRadius = dp(11).toFloat() }
+        }
+        val sendTxtBtn = makePillButton("发送", accentAmberSoft, accentAmber, accentAmber) {
+            val txt = toolsClipInput?.text?.toString() ?: ""
+            if (txt.isBlank()) return@makePillButton
+            SyncEngine.pushClipboard(targetId, txt) { res ->
+                main.post {
+                    if (!showing) return@post
+                    if (res.ok) toolsClipInput?.setText("")
+                    Toast.makeText(activity, if (res.ok) "已写入电脑剪贴板" else res.error, Toast.LENGTH_SHORT).show()
+                    refreshActiveTab(renew = true)
+                }
+            }
+        }
+        quickRow.addView(toolsClipInput, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+        quickRow.addView(sendTxtBtn, WRAP_CONTENT, dp(46))
+        clipCard.addView(quickRow, MATCH_PARENT, WRAP_CONTENT)
+
+        // 2. Open URL Card
+        val urlCard = cardBox("推送网址到电脑浏览器", "安全护栏：仅放行 http:// 与 https:// 链接")
+        val urlRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        toolsUrlInput = EditText(activity).apply {
+            hint = "输入网址，如 https://github.com"
+            setHintTextColor(inkMuted); setTextColor(inkPrimary); textSize = 13.5f; setSingleLine()
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply { setColor(bgDeep); setStroke(dp(1), borderSubtle); cornerRadius = dp(11).toFloat() }
+        }
+        val openUrlBtn = makePillButton("打开", accentAmberSoft, accentAmber, accentAmber) {
+            val u = toolsUrlInput?.text?.toString()?.trim() ?: ""
+            if (u.isEmpty()) return@makePillButton
+            SyncEngine.sendOpenUrl(targetId, u) { res ->
+                main.post {
+                    if (!showing) return@post
+                    if (res.ok) toolsUrlInput?.setText("")
+                    Toast.makeText(activity, if (res.ok) res.message else res.error, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        urlRow.addView(toolsUrlInput, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+        urlRow.addView(openUrlBtn, WRAP_CONTENT, dp(46))
+        urlCard.addView(urlRow, MATCH_PARENT, WRAP_CONTENT)
+
+        val clipLinkBtn = makePillButton("发送手机剪贴板里的网址到电脑打开", bgDeep, borderSubtle, inkPrimary) {
+            val u = readLocalClipboard().trim()
+            if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) {
+                Toast.makeText(activity, "手机剪贴板中未检测到 http/https 网址", Toast.LENGTH_SHORT).show()
+                return@makePillButton
+            }
+            SyncEngine.sendOpenUrl(targetId, u) { res ->
+                main.post { if (showing) Toast.makeText(activity, if (res.ok) res.message else res.error, Toast.LENGTH_SHORT).show() }
+            }
+        }
+        urlCard.addView(clipLinkBtn, LinearLayout.LayoutParams(MATCH_PARENT, dp(44)).apply { topMargin = dp(8) })
+
+        // 3. Streaming File Card
+        val fileCard = cardBox("流式快传文件（不占内存）", "64KB 分块直写目标电脑 Downloads/SoundIsle 并校验 SHA-256")
+        fileCard.addView(makeActionTile("选择文件发送到目标电脑", "支持相册、文档与大文件流式传输", active = true) {
+            if (!sendingFile) onRequestFilePick()
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        toolsFileStatus = TextView(activity).apply { textSize = 11.5f; setTextColor(inkMuted) }
+        fileCard.addView(toolsFileStatus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        toolsRecentSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        fileCard.addView(toolsRecentSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        // 4. Whitelisted Quick Actions Card
+        val actCard = cardBox("本机白名单快捷指令", "仅执行目标电脑本机预设白名单项，绝无远程 Shell")
+        toolsActionsSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        actCard.addView(toolsActionsSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        return root
+    }
 
     private fun makeVolumeSeek(initial: Double, onChange: (Double, Boolean) -> Unit): SeekBar {
         return SeekBar(activity).apply {

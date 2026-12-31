@@ -1,4 +1,10 @@
 import SwiftUI
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - Shared Apple Control Hub Design Tokens & Exact-Hit Controls
 
@@ -129,11 +135,16 @@ struct ControlHubSheet: View {
     @State private var audioSnap: AudioSnapshot?
     @State private var displaySnap: DisplayPowerSnapshot?
     @State private var processSnap: ProcessSnapshot?
+    @State private var toolsSnap: ToolsSnapshot?
     @State private var lastProcessRev: Int64 = 0
     @State private var procSort = "cpu"
     @State private var procQuery = ""
     @State private var procAppsOnly = false
     @State private var showLaunchDrawer = false
+    @State private var clipDraft = ""
+    @State private var urlDraft = ""
+    @State private var sendingFile = false
+    @State private var showFileImporter = false
     @State private var loading = true
     @State private var toastText = ""
     @State private var lastSentMs: Int64 = 0
@@ -191,7 +202,7 @@ struct ControlHubSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HubPalette.sage.opacity(0.45)))
                     }
 
-                    if loading && ((activeTab == "audio" && audioSnap == nil) || (activeTab == "processes" && processSnap == nil) || (activeTab == "display" && displaySnap == nil)) {
+                    if loading && ((activeTab == "audio" && audioSnap == nil) || (activeTab == "processes" && processSnap == nil) || (activeTab == "display" && displaySnap == nil) || (activeTab == "tools" && toolsSnap == nil)) {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("正在按需读取目标设备状态…").font(.subheadline).foregroundStyle(HubPalette.inkSecondary)
@@ -201,6 +212,8 @@ struct ControlHubSheet: View {
                         audioSection(audioSnap ?? AudioSnapshot(ok: false, error: "暂无音频状态", supported: false))
                     } else if activeTab == "processes" {
                         processesSection(processSnap ?? ProcessSnapshot(ok: false, error: "暂无进程监控状态", supported: false))
+                    } else if activeTab == "tools" {
+                        toolsSection(toolsSnap ?? ToolsSnapshot(ok: false, error: "暂无效率工具状态", supported: false))
                     } else {
                         displaySection(displaySnap ?? DisplayPowerSnapshot(ok: false, error: "暂无屏幕与电源状态", supported: false))
                     }
@@ -236,6 +249,11 @@ struct ControlHubSheet: View {
             searchTask = nil
             let released = targetId
             Task { await engine.releaseLease(targetDeviceId: released) }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result {
+                sendSelectedFile(url)
+            }
         }
         .alert(
             confirmDialogTitle,
@@ -342,6 +360,7 @@ struct ControlHubSheet: View {
                 tabButton(id: "audio", icon: "speaker.wave.3.fill", title: "音频与混音", tip: "主音量、静音、输出设备切换与分应用音量")
                 tabButton(id: "processes", icon: "cpu", title: "任务管理", tip: "CPU/内存/网络/磁盘实时监控、进程操控与启动应用")
                 tabButton(id: "display", icon: "display", title: "屏幕与电源", tip: "显示器亮度、息屏唤醒、防休眠、锁屏与电源")
+                tabButton(id: "tools", icon: "paperplane.fill", title: "效率工具", tip: "剪贴板防回环同步、64KB 流式传文件、推网址与白名单快捷指令")
             }
             .padding(.horizontal, 18).padding(.bottom, 12)
         }
@@ -906,11 +925,11 @@ struct ControlHubSheet: View {
     private func runProcessAction(_ req: ProcessActionRequest, okToast: String) {
         Task {
             let next = await engine.sendProcessAction(targetDeviceId: activeEndpoint.id, action: req)
-            if activeTab == "processes" {
-                processSnap = next
-                lastProcessRev = next.rev
-            }
             showToast(next.ok ? okToast : next.error)
+            if activeTab == "processes" {
+                lastProcessRev = 0
+                await refreshOnce(renew: true)
+            }
         }
     }
 
@@ -920,6 +939,269 @@ struct ControlHubSheet: View {
 
     private func formatRate(_ kbps: Double) -> String {
         kbps >= 1024 ? String(format: "%.1f MB/s", kbps / 1024.0) : String(format: "%.0f KB/s", kbps)
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        if bytes >= 1_073_741_824 { return String(format: "%.2f GB", Double(bytes) / 1_073_741_824.0) }
+        if bytes >= 1_048_576 { return String(format: "%.1f MB", Double(bytes) / 1_048_576.0) }
+        if bytes >= 1024 { return String(format: "%.0f KB", Double(bytes) / 1024.0) }
+        return "\(bytes) B"
+    }
+
+    // MARK: - Productivity Tools Tab (Clipboard + Streaming File + URL + Whitelisted Actions)
+
+    @ViewBuilder
+    private func toolsSection(_ snap: ToolsSnapshot) -> some View {
+        if !snap.supported {
+            infoBanner(snap.error.isEmpty ? snap.note : snap.error, warning: !snap.ok)
+        } else {
+            if !snap.ok && !snap.error.isEmpty {
+                infoBanner(snap.error, warning: true)
+            }
+
+            // 1. Clipboard Sync Card
+            sectionCard(title: "跨端剪贴板快传与同步", subtitle: "一键互传本机与目标电脑的剪贴板，支持 SHA-256 防回环同步") {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("目标设备剪贴板预览").font(.caption2).foregroundStyle(HubPalette.inkMuted)
+                        Text(snap.clipboardPreview.isEmpty ? "目标设备剪贴板当前为空或为非文本内容" : snap.clipboardPreview)
+                            .font(.footnote)
+                            .foregroundStyle(snap.clipboardPreview.isEmpty ? HubPalette.inkMuted : HubPalette.inkPrimary)
+                            .lineLimit(3)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HubPalette.hairline))
+
+                    let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                    LazyVGrid(columns: cols, spacing: 10) {
+                        actionTile(icon: "arrow.up.doc.fill", title: "推送本机剪贴板", subtitle: "将本机当前剪贴板写入目标电脑") {
+                            let local = readLocalPasteboard()
+                            guard !local.isEmpty else { showToast("本机剪贴板当前为空"); return }
+                            Task {
+                                let res = await engine.pushClipboard(targetDeviceId: activeEndpoint.id, text: local, auto: false)
+                                showToast(res.ok ? "已将本机剪贴板推送至目标电脑" : res.error)
+                                await refreshOnce(renew: true)
+                            }
+                        }
+                        actionTile(icon: "arrow.down.doc.fill", title: "拉取对方剪贴板", subtitle: "读取目标电脑剪贴板复制到本机") {
+                            Task {
+                                let res = await engine.fetchRemoteClipboard(targetDeviceId: activeEndpoint.id)
+                                guard res.ok else { showToast(res.error); return }
+                                guard !res.text.isEmpty else { showToast("目标电脑剪贴板为空"); return }
+                                writeLocalPasteboard(res.text)
+                                showToast("已复制目标电脑剪贴板到本机")
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("输入任意文字（如验证码、口令）发往对方剪贴板", text: $clipDraft)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline)
+                            .padding(.horizontal, 12).frame(minHeight: 42)
+                            .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(HubPalette.hairline))
+
+                        Button {
+                            let txt = clipDraft
+                            guard !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            Task {
+                                let res = await engine.pushClipboard(targetDeviceId: activeEndpoint.id, text: txt, auto: false)
+                                if res.ok { clipDraft = "" }
+                                showToast(res.ok ? "已写入目标电脑剪贴板" : res.error)
+                                await refreshOnce(renew: true)
+                            }
+                        } label: {
+                            Text("发送文字").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HubPalette.amber)
+                                .padding(.horizontal, 14).frame(minHeight: 42)
+                        }
+                        .buttonStyle(HubExactButtonStyle(fill: HubPalette.amberSoft, border: HubPalette.amber, cornerRadius: 11))
+                    }
+
+                    #if os(macOS)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(engine.autoClipboardSync ? "本机后台自动同步 · 已开启" : "本机后台自动同步 · 已关闭")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(engine.autoClipboardSync ? HubPalette.sage : HubPalette.inkPrimary)
+                            Text("开启后仅监测 changeCount 变化并按 SHA-256 防回环同步，关闭时零后台计时")
+                                .font(.caption2).foregroundStyle(HubPalette.inkMuted)
+                        }
+                        Spacer()
+                        Button {
+                            let next = !engine.autoClipboardSync
+                            engine.setAutoClipboardSync(next)
+                            showToast(next ? "已开启后台自动剪贴板同步" : "已关闭后台自动剪贴板同步")
+                        } label: {
+                            Text(engine.autoClipboardSync ? "关闭" : "开启")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(engine.autoClipboardSync ? HubPalette.sage : HubPalette.inkPrimary)
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                        }
+                        .buttonStyle(HubExactButtonStyle(
+                            fill: engine.autoClipboardSync ? HubPalette.sage.opacity(0.18) : HubPalette.bgDeep,
+                            border: engine.autoClipboardSync ? HubPalette.sage : HubPalette.hairline,
+                            cornerRadius: 10
+                        ))
+                    }
+                    .padding(11)
+                    .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(HubPalette.hairline))
+                    #endif
+                }
+            }
+
+            // 2. Open URL Card
+            sectionCard(title: "推送网址到目标电脑浏览器", subtitle: "安全护栏：仅放行 http:// 与 https:// 网页链接") {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        TextField("输入网址，如 https://github.com", text: $urlDraft)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline)
+                            .padding(.horizontal, 12).frame(minHeight: 42)
+                            .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(HubPalette.hairline))
+
+                        Button {
+                            let targetUrl = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !targetUrl.isEmpty else { return }
+                            Task {
+                                let res = await engine.sendOpenUrl(targetDeviceId: activeEndpoint.id, url: targetUrl)
+                                if res.ok { urlDraft = "" }
+                                showToast(res.ok ? res.message : res.error)
+                            }
+                        } label: {
+                            Text("打开网页").font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HubPalette.amber)
+                                .padding(.horizontal, 14).frame(minHeight: 42)
+                        }
+                        .buttonStyle(HubExactButtonStyle(fill: HubPalette.amberSoft, border: HubPalette.amber, cornerRadius: 11))
+                    }
+
+                    Button {
+                        let clip = readLocalPasteboard().trimmingCharacters(in: .whitespacesAndNewlines)
+                        let lower = clip.lowercased()
+                        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
+                            showToast("本机剪贴板中未检测到 http/https 网址")
+                            return
+                        }
+                        Task {
+                            let res = await engine.sendOpenUrl(targetDeviceId: activeEndpoint.id, url: clip)
+                            showToast(res.ok ? res.message : res.error)
+                        }
+                    } label: {
+                        Label("直接发送本机剪贴板里的网址并在对方打开", systemImage: "link")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(HubExactButtonStyle(fill: HubPalette.bgDeep, cornerRadius: 10))
+                }
+            }
+
+            // 3. Streaming File Transfer Card
+            sectionCard(title: "流式快传文件（零内存暴涨）", subtitle: "64 KB 分块直写目标电脑 Downloads/SoundIsle，自动完成 SHA-256 完整性校验") {
+                VStack(alignment: .leading, spacing: 10) {
+                    actionTile(
+                        icon: sendingFile ? "hourglass" : "square.and.arrow.up.fill",
+                        title: sendingFile ? "正在流式发送文件…" : "选择文件发送到目标电脑",
+                        subtitle: snap.receiveDir.isEmpty ? "保存到目标电脑 Downloads/SoundIsle" : "接收目录：\(snap.receiveDir)",
+                        active: true
+                    ) {
+                        guard !sendingFile else { return }
+                        pickAndSendFile()
+                    }
+
+                    if !snap.recentFiles.isEmpty {
+                        Text("目标设备最近收到的文件").font(.caption.weight(.semibold)).foregroundStyle(HubPalette.inkSecondary)
+                        ForEach(snap.recentFiles.prefix(5)) { f in
+                            HStack {
+                                Image(systemName: "doc.fill").foregroundStyle(HubPalette.amber)
+                                Text(f.fileName).font(.caption.weight(.medium)).lineLimit(1)
+                                Spacer()
+                                Text(formatBytes(f.sizeBytes)).font(.caption2.monospacedDigit()).foregroundStyle(HubPalette.inkMuted)
+                            }
+                            .padding(.horizontal, 11).padding(.vertical, 8)
+                            .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(HubPalette.hairline))
+                        }
+                    }
+                }
+            }
+
+            // 4. Host-Whitelisted Quick Actions
+            sectionCard(title: "本机白名单快捷指令", subtitle: "严格限制在目标电脑本机预设白名单内，不开放任何远程 Shell") {
+                let cols = [GridItem(.adaptive(minimum: 220), spacing: 10)]
+                LazyVGrid(columns: cols, spacing: 10) {
+                    ForEach(snap.actions) { act in
+                        actionTile(icon: quickActionIcon(act.id), title: act.name, subtitle: act.subtitle) {
+                            Task {
+                                let res = await engine.runQuickAction(targetDeviceId: activeEndpoint.id, actionId: act.id)
+                                showToast(res.ok ? res.message : res.error)
+                                if act.id == "empty_clipboard" { await refreshOnce(renew: true) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func quickActionIcon(_ id: String) -> String {
+        switch id {
+        case "open_downloads": return "folder.fill"
+        case "show_desktop", "open_desktop": return "macwindow"
+        case "empty_clipboard": return "trash.fill"
+        case "open_sound_settings": return "speaker.wave.2.fill"
+        case "open_display_settings": return "display"
+        case "open_network_settings": return "wifi"
+        default: return "bolt.fill"
+        }
+    }
+
+    private func readLocalPasteboard() -> String {
+        #if os(macOS)
+        return NSPasteboard.general.string(forType: .string) ?? ""
+        #else
+        return UIPasteboard.general.string ?? ""
+        #endif
+    }
+
+    private func writeLocalPasteboard(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+
+    private func pickAndSendFile() {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "发送文件"
+        if panel.runModal() == .OK, let url = panel.url {
+            sendSelectedFile(url)
+        }
+        #else
+        showFileImporter = true
+        #endif
+    }
+
+    private func sendSelectedFile(_ url: URL) {
+        let tid = activeEndpoint.id
+        sendingFile = true
+        Task {
+            let res = await engine.sendFile(targetDeviceId: tid, fileURL: url)
+            sendingFile = false
+            showToast(res.ok ? "\(res.message)（\(formatBytes(res.sizeBytes))）" : res.error)
+            await refreshOnce(renew: true)
+        }
     }
 
     // MARK: - Helpers
@@ -988,6 +1270,7 @@ struct ControlHubSheet: View {
         audioSnap = nil
         displaySnap = nil
         processSnap = nil
+        toolsSnap = nil
         lastProcessRev = 0
         loading = true
         Task {
@@ -1001,7 +1284,7 @@ struct ControlHubSheet: View {
         pollTask = Task {
             await refreshOnce(renew: true)
             while !Task.isCancelled {
-                let waitNs: UInt64 = activeTab == "processes" ? 2_500_000_000 : 3_000_000_000
+                let waitNs: UInt64 = activeTab == "processes" ? 2_500_000_000 : (activeTab == "tools" ? 5_000_000_000 : 3_000_000_000)
                 try? await Task.sleep(nanoseconds: waitNs)
                 if Task.isCancelled { break }
                 await refreshOnce(renew: true)
@@ -1037,6 +1320,12 @@ struct ControlHubSheet: View {
                     processSnap = snap
                     lastProcessRev = snap.rev
                 }
+                loading = false
+            }
+        } else if tab == "tools" {
+            let snap = await engine.fetchToolsSnapshot(targetDeviceId: tid)
+            if activeEndpoint.id == tid && activeTab == "tools" {
+                toolsSnap = snap
                 loading = false
             }
         } else {

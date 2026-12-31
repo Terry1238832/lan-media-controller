@@ -27,6 +27,7 @@ public sealed class WindowsDisplayPowerService : IDisposable
     private readonly object _lock = new();
     private readonly Action<string> _powerExecutor;
     private System.Threading.Timer? _powerTimer;
+    private IntPtr _powerRequestHandle = IntPtr.Zero;
     private string _pendingPowerAction = "";
     private long _pendingPowerUntilMs;
     private bool _keepAwake;
@@ -145,9 +146,50 @@ public sealed class WindowsDisplayPowerService : IDisposable
 
     private void SetKeepAwakeLocked(bool enabled)
     {
+        if (_keepAwake == enabled) return;
         _keepAwake = enabled;
-        uint flags = enabled ? (EsContinuous | EsSystemRequired | EsDisplayRequired) : EsContinuous;
-        try { SetThreadExecutionState(flags); } catch { }
+        try
+        {
+            if (enabled)
+            {
+                // Process-scoped Win32 PowerRequest avoids per-thread affinity leaks across ThreadPool calls
+                if (_powerRequestHandle == IntPtr.Zero)
+                {
+                    var ctx = new REASON_CONTEXT
+                    {
+                        Version = POWER_REQUEST_CONTEXT_VERSION,
+                        Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                        SimpleReasonString = "Sound Isle Keep Awake"
+                    };
+                    _powerRequestHandle = PowerCreateRequest(ref ctx);
+                }
+                if (_powerRequestHandle != IntPtr.Zero && _powerRequestHandle != new IntPtr(-1))
+                {
+                    PowerSetRequest(_powerRequestHandle, PowerRequestType.DisplayRequired);
+                    PowerSetRequest(_powerRequestHandle, PowerRequestType.SystemRequired);
+                }
+            }
+            else
+            {
+                ReleasePowerRequestLocked();
+            }
+        }
+        catch { }
+    }
+
+    private void ReleasePowerRequestLocked()
+    {
+        if (_powerRequestHandle != IntPtr.Zero && _powerRequestHandle != new IntPtr(-1))
+        {
+            try
+            {
+                PowerClearRequest(_powerRequestHandle, PowerRequestType.DisplayRequired);
+                PowerClearRequest(_powerRequestHandle, PowerRequestType.SystemRequired);
+                CloseHandle(_powerRequestHandle);
+            }
+            catch { }
+        }
+        _powerRequestHandle = IntPtr.Zero;
     }
 
     private void SchedulePowerLocked(string action, int delaySec)
@@ -412,10 +454,45 @@ public sealed class WindowsDisplayPowerService : IDisposable
             if (_disposed) return;
             _disposed = true;
             CancelPendingPowerLocked();
-            if (_keepAwake)
-                SetKeepAwakeLocked(false);
-        }
+        if (_keepAwake)
+            SetKeepAwakeLocked(false);
+        else
+            ReleasePowerRequestLocked();
     }
+
+    private const uint POWER_REQUEST_CONTEXT_VERSION = 0;
+    private const uint POWER_REQUEST_CONTEXT_SIMPLE_STRING = 0x1;
+
+    private enum PowerRequestType
+    {
+        DisplayRequired = 0,
+        SystemRequired = 1,
+        AwayModeRequired = 2,
+        ExecutionRequired = 3
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct REASON_CONTEXT
+    {
+        public uint Version;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string SimpleReasonString;
+        private IntPtr _unionPad1;
+        private IntPtr _unionPad2;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr PowerCreateRequest(ref REASON_CONTEXT context);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerSetRequest(IntPtr powerRequest, PowerRequestType requestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerClearRequest(IntPtr powerRequest, PowerRequestType requestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, IntPtr lprcMonitor, IntPtr dwData);
 

@@ -146,6 +146,7 @@ public sealed class AppConfig
     public string DeviceName { get; set; } = "";
     public bool AllowRemotePower { get; set; } = true;
     public bool AllowRemoteProcess { get; set; } = true;
+    public bool AutoClipboardSync { get; set; } = false;
 }
 
 public sealed class LeaseRequest
@@ -288,4 +289,76 @@ public sealed class ProcessActionRequest
     public string Action { get; set; } = "";
     public int Pid { get; set; }
     public string AppId { get; set; } = "";
+}
+
+public sealed class ClipboardSnapshot
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public bool Supported { get; set; } = true;
+    public string Text { get; set; } = "";
+    public string Hash { get; set; } = "";
+    public bool AutoSyncEnabled { get; set; }
+    public string SourceAlias { get; set; } = "";
+    public long UpdatedAt { get; set; } = ProtocolJson.NowMillis();
+}
+
+public sealed class ClipboardPushRequest
+{
+    public string Text { get; set; } = "";
+    public string Hash { get; set; } = "";
+    public string SourceDeviceId { get; set; } = "";
+    public string SourceAlias { get; set; } = "";
+    public bool Auto { get; set; }
+}
+
+public sealed class OpenUrlRequest
+{
+    public string Url { get; set; } = "";
+}
+
+public sealed class QuickActionItem
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Subtitle { get; set; } = "";
+    public string Category { get; set; } = "";
+}
+
+public sealed class ReceivedFileRecord
+{
+    public string FileName { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string SavedPath { get; set; } = "";
+    public string SenderAlias { get; set; } = "";
+    public long ReceivedAt { get; set; }
+}
+
+public sealed class ToolsSnapshot
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public bool Supported { get; set; } = true;
+    public bool AutoClipboardSync { get; set; }
+    public string ClipboardPreview { get; set; } = "";
+    public string ClipboardHash { get; set; } = "";
+    public string ReceiveDir { get; set; } = "";
+    public List<QuickActionItem> Actions { get; set; } = new();
+    public List<ReceivedFileRecord> RecentFiles { get; set; } = new();
+    public string Note { get; set; } = "";
+    public long UpdatedAt { get; set; } = ProtocolJson.NowMillis();
+}
+
+public sealed class ToolRunRequest
+{
+    public string ActionId { get; set; } = "";
+}
+
+public sealed class ToolActionResult
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public string Message { get; set; } = "";
+    public string SavedPath { get; set; } = "";
+    public long SizeBytes { get; set; }
 }

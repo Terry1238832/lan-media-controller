@@ -180,6 +180,8 @@
                                   Foreground="#FAF9FC" Click="ToggleRemotePower"/>
                         <CheckBox x:Name="AllowRemoteProcessCheck" Content="允许局域网设备远程结束进程与启动应用" Margin="0,10,0,0" VerticalContentAlignment="Center"
                                   Foreground="#FAF9FC" Click="ToggleRemoteProcess"/>
+                        <CheckBox x:Name="AutoClipboardSyncCheck" Content="后台自动同步局域网剪贴板（事件驱动 · 防回环）" Margin="0,10,0,0" VerticalContentAlignment="Center"
+                                  Foreground="#FAF9FC" Click="ToggleAutoClipboardSync"/>
                         <TextBlock x:Name="SettingsStatus" Foreground="#F5C592" Margin="0,8,0,0" MinHeight="19" FontSize="13"/>
                         <Border Height="1" Background="#303C52" Margin="0,4,0,18"/>
 

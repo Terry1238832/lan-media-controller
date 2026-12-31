@@ -379,6 +379,122 @@ data class ProcessSnapshot(
     }
 }
 
+data class ClipboardSnapshot(
+    val ok: Boolean = true,
+    val error: String = "",
+    val supported: Boolean = true,
+    val text: String = "",
+    val hash: String = "",
+    val autoSyncEnabled: Boolean = false,
+    val sourceAlias: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ClipboardSnapshot(
+            ok = o.optBoolean("ok", true),
+            error = o.optString("error", ""),
+            supported = o.optBoolean("supported", true),
+            text = o.optString("text", ""),
+            hash = o.optString("hash", ""),
+            autoSyncEnabled = o.optBoolean("autoSyncEnabled", false),
+            sourceAlias = o.optString("sourceAlias", ""),
+            updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+        )
+    }
+}
+
+data class QuickActionItem(
+    val id: String = "",
+    val name: String = "",
+    val subtitle: String = "",
+    val category: String = ""
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = QuickActionItem(
+            id = o.optString("id", ""),
+            name = o.optString("name", ""),
+            subtitle = o.optString("subtitle", ""),
+            category = o.optString("category", "")
+        )
+    }
+}
+
+data class ReceivedFileRecord(
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val savedPath: String = "",
+    val senderAlias: String = "",
+    val receivedAt: Long = 0L
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ReceivedFileRecord(
+            fileName = o.optString("fileName", ""),
+            sizeBytes = o.optLong("sizeBytes", 0L),
+            savedPath = o.optString("savedPath", ""),
+            senderAlias = o.optString("senderAlias", ""),
+            receivedAt = o.optLong("receivedAt", 0L)
+        )
+    }
+}
+
+data class ToolsSnapshot(
+    val ok: Boolean = true,
+    val error: String = "",
+    val supported: Boolean = true,
+    val autoClipboardSync: Boolean = false,
+    val clipboardPreview: String = "",
+    val clipboardHash: String = "",
+    val receiveDir: String = "",
+    val actions: List<QuickActionItem> = emptyList(),
+    val recentFiles: List<ReceivedFileRecord> = emptyList(),
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ToolsSnapshot {
+            val acts = ArrayList<QuickActionItem>()
+            o.optJSONArray("actions")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { acts.add(QuickActionItem.fromJson(it)) }
+            }
+            val files = ArrayList<ReceivedFileRecord>()
+            o.optJSONArray("recentFiles")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { files.add(ReceivedFileRecord.fromJson(it)) }
+            }
+            return ToolsSnapshot(
+                ok = o.optBoolean("ok", true),
+                error = o.optString("error", ""),
+                supported = o.optBoolean("supported", true),
+                autoClipboardSync = o.optBoolean("autoClipboardSync", false),
+                clipboardPreview = o.optString("clipboardPreview", ""),
+                clipboardHash = o.optString("clipboardHash", ""),
+                receiveDir = o.optString("receiveDir", ""),
+                actions = acts,
+                recentFiles = files,
+                note = o.optString("note", ""),
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }
+    }
+}
+
+data class ToolActionResult(
+    val ok: Boolean = true,
+    val error: String = "",
+    val message: String = "",
+    val savedPath: String = "",
+    val sizeBytes: Long = 0L
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ToolActionResult(
+            ok = o.optBoolean("ok", true),
+            error = o.optString("error", ""),
+            message = o.optString("message", ""),
+            savedPath = o.optString("savedPath", ""),
+            sizeBytes = o.optLong("sizeBytes", 0L)
+        )
+    }
+}
+
 object FormatUtil {
     fun formatSeconds(seconds: Double): String {
         val clamped = max(0, floor(seconds).toInt())
