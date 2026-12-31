@@ -242,8 +242,50 @@ internal static class Program
             var (stLease, _) = testEngine.HandleV2Request("POST", "/api/lmc/v2/lease", okHeaders,
                 "{\"clientId\":\"ios-1\",\"topics\":[\"audio\"],\"ttlMs\":5000}", "192.168.1.5");
             Check(stLease == 200 && testEngine.Leases.HasActiveLease("audio"), "Accept valid LAN lease request");
+            Check(!testEngine.Processes.IsSamplingActive, "Process sampler stays completely inactive when only audio is leased");
+
+            var (stProcLease, _) = testEngine.HandleV2Request("POST", "/api/lmc/v2/lease", okHeaders,
+                "{\"clientId\":\"ios-1\",\"topics\":[\"processes\"],\"ttlMs\":5000}", "192.168.1.5");
+            Check(stProcLease == 200 && testEngine.Processes.IsSamplingActive, "Process sampler activates on demand when processes topic is leased");
+
+            var (stProcs, procsJson) = testEngine.HandleV2Request("GET", "/api/lmc/v2/processes?sort=mem&limit=25", okHeaders, "", "192.168.1.5");
+            var procSnap = System.Text.Json.JsonSerializer.Deserialize<ProcessSnapshot>(procsJson, ProtocolJson.Options);
+            Check(stProcs == 200 && procSnap != null && procSnap.Ok && procSnap.Metrics.MemTotalMb > 0 && procSnap.Processes.Count > 0 && procSnap.Processes.Count <= 25 && procSnap.Apps.Count > 0,
+                "Native Win32 process telemetry returns real metrics, top-N processes and whitelisted apps");
+
+            var (stDelta, deltaJson) = testEngine.HandleV2Request("GET", $"/api/lmc/v2/processes?sinceRev={procSnap!.Rev}&sort=mem&limit=25", okHeaders, "", "192.168.1.5");
+            var deltaSnap = System.Text.Json.JsonSerializer.Deserialize<ProcessSnapshot>(deltaJson, ProtocolJson.Options);
+            Check(stDelta == 200 && deltaSnap != null && deltaSnap.Unchanged && deltaSnap.Processes.Count == 0,
+                "Incremental sinceRev short-circuits unchanged process payload");
+
             testEngine.HandleV2Request("DELETE", "/api/lmc/v2/lease", okHeaders, "{\"clientId\":\"ios-1\"}", "192.168.1.5");
-            Check(!testEngine.Leases.HasAnyLease(), "Release LAN lease cleanly");
+            Check(!testEngine.Leases.HasAnyLease() && !testEngine.Processes.IsSamplingActive, "Release LAN lease stops process sampler cleanly");
+        }
+
+        int killedPid = 0;
+        bool killedForce = false;
+        string launchedTarget = "";
+        using (var procSvc = new WindowsProcessService(
+            terminatorOverride: (pid, force) => { killedPid = pid; killedForce = force; return (true, ""); },
+            launcherOverride: target => { launchedTarget = target; return (true, ""); }))
+        {
+            Check(!procSvc.IsSamplingActive && procSvc.SampleCount == 0, "Zero background process sampling before lease");
+            procSvc.AllowRemoteProcess = false;
+            var deniedKill = procSvc.ExecuteAction(new ProcessActionRequest { Action = "kill", Pid = 99999 }, isRemote: true);
+            Check(!deniedKill.Ok && killedPid == 0, "Deny remote process kill when AllowRemoteProcess is off");
+
+            procSvc.AllowRemoteProcess = true;
+            var blockedSelf = procSvc.ExecuteAction(new ProcessActionRequest { Action = "kill", Pid = Environment.ProcessId }, isRemote: true);
+            Check(!blockedSelf.Ok && killedPid == 0, "Block terminating self process");
+            var blockedSys = procSvc.ExecuteAction(new ProcessActionRequest { Action = "kill", Pid = 4 }, isRemote: true);
+            Check(!blockedSys.Ok && killedPid == 0, "Block terminating protected System PID 4");
+            var blockedCmd = procSvc.ExecuteAction(new ProcessActionRequest { Action = "launch", AppId = "cmd.exe /c whoami" }, isRemote: true);
+            Check(!blockedCmd.Ok && string.IsNullOrEmpty(launchedTarget), "Reject unwhitelisted remote launch command");
+
+            var okLaunch = procSvc.ExecuteAction(new ProcessActionRequest { Action = "launch", AppId = "notepad" }, isRemote: true);
+            Check(okLaunch.Ok && launchedTarget == "notepad.exe", "Allow launching host-whitelisted app by ID");
+            var okKill = procSvc.ExecuteAction(new ProcessActionRequest { Action = "kill", Pid = 99999 }, isRemote: true);
+            Check(okKill.Ok && killedPid == 99999 && killedForce, "Execute guarded kill on non-protected PID");
         }
 
         string executedPower = "";
@@ -264,6 +306,8 @@ internal static class Program
         window.OpenControlHubFor("pc");
         Check(window.HubHost.Visibility == Visibility.Visible, "Open Control Hub overlay cleanly");
         Render(window, 1060, 686, output, "control-hub");
+        window.OpenControlHubFor("pc", "processes");
+        Render(window, 1060, 686, output, "control-hub-processes");
         window.Close();
     }
 

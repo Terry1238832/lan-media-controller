@@ -514,6 +514,7 @@ private struct IsleSettings: View {
                     #if os(macOS)
                     Toggle("登录时启动", isOn: Binding(get: { engine.autoStartEnabled }, set: { engine.setAutoStart($0) }))
                     Toggle("允许局域网设备远程睡眠/重启/关机", isOn: Binding(get: { engine.allowRemotePower }, set: { engine.setAllowRemotePower($0) }))
+                    Toggle("允许局域网设备远程结束进程与启动应用", isOn: Binding(get: { engine.allowRemoteProcess }, set: { engine.setAllowRemoteProcess($0) }))
                     #endif
                 }
                 Section("局域网 · \(engine.displayedLanName)") {

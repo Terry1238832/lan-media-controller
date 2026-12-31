@@ -598,6 +598,7 @@ object SyncEngine {
                 200 to executeLocalAndroidAudio(obj.optString("action", ""), obj.optDouble("value", 0.0), obj.optBoolean("muted", false)).toJson().toString()
             }
             route == "/api/lmc/v2/display" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"Android 设备不支持远程关机或系统锁屏，请切换到 Windows / Mac 设备控制。\"}"
+            route == "/api/lmc/v2/processes" -> 200 to "{\"ok\":true,\"supported\":false,\"note\":\"Android 系统权限限制无法枚举其他应用进程，请切换到 Windows / Mac 设备管理任务。\"}"
             else -> 404 to "{\"ok\":false,\"error\":\"未知控制接口\"}"
         }
     }
@@ -745,6 +746,69 @@ object SyncEngine {
             }.toString()
             val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/display/action", body)
             onResult(if (json != null) DisplayPowerSnapshot.fromJson(json) else DisplayPowerSnapshot(ok = false, supported = false, error = "屏幕或电源指令发送失败"))
+        }
+    }
+
+    fun fetchProcessSnapshot(
+        targetDeviceId: String,
+        sinceRev: Long = 0L,
+        sort: String = "cpu",
+        query: String = "",
+        appsOnly: Boolean = false,
+        limit: Int = 80,
+        onResult: (ProcessSnapshot) -> Unit
+    ) {
+        ioExecutor.execute {
+            if (targetDeviceId == deviceId) {
+                onResult(
+                    ProcessSnapshot(
+                        ok = true,
+                        supported = false,
+                        allowRemoteProcess = false,
+                        note = "Android 本机受系统沙盒限制无法列出其他应用进程；切换到 Windows 或 Mac 设备即可远程查看性能指标、结束进程或启动应用。"
+                    )
+                )
+                return@execute
+            }
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ProcessSnapshot(ok = false, supported = false, error = "设备离线或未找到地址"))
+                return@execute
+            }
+            val encodedSort = java.net.URLEncoder.encode(sort, "UTF-8")
+            val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
+            val path = "/api/lmc/v2/processes?sinceRev=$sinceRev&sort=$encodedSort&q=$encodedQuery&appsOnly=${if (appsOnly) 1 else 0}&limit=$limit"
+            val json = sendV2Http("GET", ep.first, ep.second, path)
+            onResult(
+                if (json != null) ProcessSnapshot.fromJson(json)
+                else ProcessSnapshot(ok = false, supported = false, error = "该设备暂不支持任务管理器（请更新至 5.0-alpha.2）")
+            )
+        }
+    }
+
+    fun sendProcessAction(
+        targetDeviceId: String,
+        action: String,
+        pid: Int = 0,
+        appId: String = "",
+        onResult: (ProcessSnapshot) -> Unit
+    ) {
+        ioExecutor.execute {
+            val ep = resolvePeerEndpoint(targetDeviceId)
+            if (ep == null) {
+                onResult(ProcessSnapshot(ok = false, supported = false, error = "设备离线"))
+                return@execute
+            }
+            val body = JSONObject().apply {
+                put("action", action)
+                if (pid > 0) put("pid", pid)
+                if (appId.isNotEmpty()) put("appId", appId)
+            }.toString()
+            val json = sendV2Http("POST", ep.first, ep.second, "/api/lmc/v2/processes/action", body)
+            onResult(
+                if (json != null) ProcessSnapshot.fromJson(json)
+                else ProcessSnapshot(ok = false, supported = false, error = "进程操作发送失败")
+            )
         }
     }
 

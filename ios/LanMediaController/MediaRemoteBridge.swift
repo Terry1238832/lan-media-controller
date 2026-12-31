@@ -1276,6 +1276,51 @@ final class MediaRemoteBridge: ObservableObject {
         return res ?? DisplayPowerSnapshot(ok: false, error: "屏幕或电源指令发送失败", supported: false)
     }
 
+    func fetchProcessSnapshot(
+        targetDeviceId: String,
+        sinceRev: Int64 = 0,
+        sort: String = "cpu",
+        query: String = "",
+        appsOnly: Bool = false,
+        limit: Int = 80
+    ) async -> ProcessSnapshot {
+        if targetDeviceId == deviceId {
+            return ProcessSnapshot(
+                ok: true,
+                error: "",
+                supported: false,
+                allowRemoteProcess: false,
+                note: "iOS 沙盒限制不支持查看系统进程列表；请切换到局域网 Windows 或 Mac 设备即可远程查看 CPU/内存/网络/磁盘，并管理进程或启动电脑应用。",
+                updatedAt: iosNowMillis()
+            )
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ProcessSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        var comps = URLComponents()
+        comps.path = "/api/lmc/v2/processes"
+        comps.queryItems = [
+            URLQueryItem(name: "sinceRev", value: String(sinceRev)),
+            URLQueryItem(name: "sort", value: sort),
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "appsOnly", value: appsOnly ? "1" : "0"),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        let path = comps.string ?? "/api/lmc/v2/processes"
+        let res: ProcessSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: path, payload: Optional<LeaseRequest>.none)
+        return res ?? ProcessSnapshot(ok: false, error: "该设备暂不支持任务管理器（请更新至 5.0-alpha.2）", supported: false)
+    }
+
+    func sendProcessAction(targetDeviceId: String, action: ProcessActionRequest) async -> ProcessSnapshot {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return await fetchProcessSnapshot(targetDeviceId: targetDeviceId)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ProcessSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/processes/action", payload: action)
+        return res ?? ProcessSnapshot(ok: false, error: "进程操作发送失败", supported: false)
+    }
+
     // MARK: - Unified Ingestion
 
     private func findPreviousSource(_ incoming: IOSPlayerState, in existing: IOSDeviceRecord?) -> IOSPlayerState? {

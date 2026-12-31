@@ -145,6 +145,7 @@ public sealed class AppConfig
     public string DeviceId { get; set; } = "";
     public string DeviceName { get; set; } = "";
     public bool AllowRemotePower { get; set; } = true;
+    public bool AllowRemoteProcess { get; set; } = true;
 }
 
 public sealed class LeaseRequest
@@ -232,4 +233,59 @@ public sealed class DisplayPowerActionRequest
     public double Value { get; set; }
     public bool Enabled { get; set; }
     public int DelaySec { get; set; } = 5;
+}
+
+public sealed class SystemMetrics
+{
+    public double CpuPct { get; set; }
+    public long MemUsedMb { get; set; }
+    public long MemTotalMb { get; set; }
+    public double NetRxKbps { get; set; }
+    public double NetTxKbps { get; set; }
+    public double DiskReadKbps { get; set; }
+    public double DiskWriteKbps { get; set; }
+    public int ProcessCount { get; set; }
+    public long UptimeSec { get; set; }
+}
+
+public sealed class ProcessItem
+{
+    public int Pid { get; set; }
+    public string Name { get; set; } = "";
+    public double CpuPct { get; set; }
+    public double MemMb { get; set; }
+    public int Threads { get; set; }
+    public bool HasWindow { get; set; }
+    public bool IsProtected { get; set; }
+    public bool CanFocus { get; set; }
+    public string Path { get; set; } = "";
+}
+
+public sealed class LaunchableApp
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Subtitle { get; set; } = "";
+}
+
+public sealed class ProcessSnapshot
+{
+    public bool Ok { get; set; } = true;
+    public string Error { get; set; } = "";
+    public bool Supported { get; set; } = true;
+    public bool AllowRemoteProcess { get; set; } = true;
+    public long Rev { get; set; }
+    public bool Unchanged { get; set; }
+    public SystemMetrics Metrics { get; set; } = new();
+    public List<ProcessItem> Processes { get; set; } = new();
+    public List<LaunchableApp> Apps { get; set; } = new();
+    public string Note { get; set; } = "";
+    public long UpdatedAt { get; set; } = ProtocolJson.NowMillis();
+}
+
+public sealed class ProcessActionRequest
+{
+    public string Action { get; set; } = "";
+    public int Pid { get; set; }
+    public string AppId { get; set; } = "";
 }

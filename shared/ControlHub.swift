@@ -112,6 +112,11 @@ private struct HubEndpoint: Identifiable {
     let others: [Track]
 }
 
+private enum HubConfirmAction {
+    case power(String)
+    case killProcess(ProcessItem)
+}
+
 // MARK: - Full Cross-Platform Control Hub Sheet (macOS & iOS)
 
 struct ControlHubSheet: View {
@@ -123,12 +128,19 @@ struct ControlHubSheet: View {
     @State private var activeTab = "audio"
     @State private var audioSnap: AudioSnapshot?
     @State private var displaySnap: DisplayPowerSnapshot?
+    @State private var processSnap: ProcessSnapshot?
+    @State private var lastProcessRev: Int64 = 0
+    @State private var procSort = "cpu"
+    @State private var procQuery = ""
+    @State private var procAppsOnly = false
+    @State private var showLaunchDrawer = false
     @State private var loading = true
     @State private var toastText = ""
     @State private var lastSentMs: Int64 = 0
     @State private var lockSliderUntilMs: Int64 = 0
-    @State private var confirmPowerAction: String? = nil
+    @State private var confirmAction: HubConfirmAction? = nil
     @State private var pollTask: Task<Void, Never>? = nil
+    @State private var searchTask: Task<Void, Never>? = nil
 
     private var endpoints: [HubEndpoint] {
         #if os(iOS)
@@ -179,7 +191,7 @@ struct ControlHubSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HubPalette.sage.opacity(0.45)))
                     }
 
-                    if loading && ((activeTab == "audio" && audioSnap == nil) || (activeTab == "display" && displaySnap == nil)) {
+                    if loading && ((activeTab == "audio" && audioSnap == nil) || (activeTab == "processes" && processSnap == nil) || (activeTab == "display" && displaySnap == nil)) {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("正在按需读取目标设备状态…").font(.subheadline).foregroundStyle(HubPalette.inkSecondary)
@@ -187,6 +199,8 @@ struct ControlHubSheet: View {
                         .padding(.vertical, 28)
                     } else if activeTab == "audio" {
                         audioSection(audioSnap ?? AudioSnapshot(ok: false, error: "暂无音频状态", supported: false))
+                    } else if activeTab == "processes" {
+                        processesSection(processSnap ?? ProcessSnapshot(ok: false, error: "暂无进程监控状态", supported: false))
                     } else {
                         displaySection(displaySnap ?? DisplayPowerSnapshot(ok: false, error: "暂无屏幕与电源状态", supported: false))
                     }
@@ -218,39 +232,48 @@ struct ControlHubSheet: View {
         .onDisappear {
             pollTask?.cancel()
             pollTask = nil
+            searchTask?.cancel()
+            searchTask = nil
             let released = targetId
             Task { await engine.releaseLease(targetDeviceId: released) }
         }
         .alert(
-            confirmPowerTitle,
-            isPresented: Binding(get: { confirmPowerAction != nil }, set: { if !$0 { confirmPowerAction = nil } })
+            confirmDialogTitle,
+            isPresented: Binding(get: { confirmAction != nil }, set: { if !$0 { confirmAction = nil } })
         ) {
-            Button("取消", role: .cancel) { confirmPowerAction = nil }
+            Button("取消", role: .cancel) { confirmAction = nil }
             Button("确认执行", role: .destructive) {
-                if let act = confirmPowerAction {
-                    confirmPowerAction = nil
-                    triggerPower(act)
+                if let act = confirmAction {
+                    confirmAction = nil
+                    switch act {
+                    case .power(let p):
+                        triggerPower(p)
+                    case .killProcess(let proc):
+                        runProcessAction(ProcessActionRequest(action: "kill", pid: proc.pid), okToast: "已强制结束「\(proc.name)」")
+                    }
                 }
             }
         } message: {
-            Text(confirmPowerMessage)
+            Text(confirmDialogMessage)
         }
     }
 
-    private var confirmPowerTitle: String {
-        switch confirmPowerAction {
-        case "sleep": return "确认让目标电脑进入睡眠？"
-        case "restart": return "确认重启目标电脑？"
-        case "shutdown": return "确认关闭目标电脑？"
-        default: return "确认执行电源操作？"
+    private var confirmDialogTitle: String {
+        switch confirmAction {
+        case .power("sleep"): return "确认让目标电脑进入睡眠？"
+        case .power("restart"): return "确认重启目标电脑？"
+        case .power("shutdown"): return "确认关闭目标电脑？"
+        case .killProcess(let proc): return "确认强制结束「\(proc.name)」？"
+        default: return "确认执行高危操作？"
         }
     }
 
-    private var confirmPowerMessage: String {
-        switch confirmPowerAction {
-        case "sleep": return "目标电脑将进入低功耗睡眠状态，可随时按键唤醒。"
-        case "restart": return "将先进入 5 秒倒计时，倒计时结束前点击顶部红色横幅可随时取消。"
-        case "shutdown": return "将先进入 5 秒倒计时，关机后无法再通过局域网唤醒，倒计时期间可随时取消。"
+    private var confirmDialogMessage: String {
+        switch confirmAction {
+        case .power("sleep"): return "目标电脑将进入低功耗睡眠状态，可随时按键唤醒。"
+        case .power("restart"): return "将先进入 5 秒倒计时，倒计时结束前点击顶部红色横幅可随时取消。"
+        case .power("shutdown"): return "将先进入 5 秒倒计时，关机后无法再通过局域网唤醒，倒计时期间可随时取消。"
+        case .killProcess(let proc): return "进程 PID：\(proc.pid)。强杀会立即终止该程序，未保存的数据将会丢失；如仅需正常退出，请优先使用「关闭」。"
         default: return ""
         }
     }
@@ -314,12 +337,14 @@ struct ControlHubSheet: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 6) {
-            tabButton(id: "audio", icon: "speaker.wave.3.fill", title: "音频与混音", tip: "主音量、静音、输出设备切换与分应用音量")
-            tabButton(id: "display", icon: "display", title: "屏幕与电源", tip: "显示器亮度、息屏唤醒、防休眠、锁屏与电源")
-            Spacer()
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                tabButton(id: "audio", icon: "speaker.wave.3.fill", title: "音频与混音", tip: "主音量、静音、输出设备切换与分应用音量")
+                tabButton(id: "processes", icon: "cpu", title: "任务管理", tip: "CPU/内存/网络/磁盘实时监控、进程操控与启动应用")
+                tabButton(id: "display", icon: "display", title: "屏幕与电源", tip: "显示器亮度、息屏唤醒、防休眠、锁屏与电源")
+            }
+            .padding(.horizontal, 18).padding(.bottom, 12)
         }
-        .padding(.horizontal, 18).padding(.bottom, 12)
     }
 
     private func tabButton(id: String, icon: String, title: String, tip: String) -> some View {
@@ -327,6 +352,7 @@ struct ControlHubSheet: View {
         return Button {
             guard activeTab != id else { return }
             activeTab = id
+            lastProcessRev = 0
             loading = true
             Task { await refreshOnce(renew: true) }
         } label: {
@@ -594,17 +620,306 @@ struct ControlHubSheet: View {
                 let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
                 LazyVGrid(columns: cols, spacing: 10) {
                     actionTile(icon: "powersleep", title: "立即睡眠", subtitle: "电脑进入低功耗睡眠，按键随时唤醒", danger: true) {
-                        confirmPowerAction = "sleep"
+                        confirmAction = .power("sleep")
                     }
                     actionTile(icon: "arrow.clockwise.circle.fill", title: "5 秒延迟重启", subtitle: "先倒计时 5 秒再重启，期间随时取消", danger: true) {
-                        confirmPowerAction = "restart"
+                        confirmAction = .power("restart")
                     }
                     actionTile(icon: "power", title: "5 秒延迟关机", subtitle: "先倒计时 5 秒再关机，期间随时取消", danger: true) {
-                        confirmPowerAction = "shutdown"
+                        confirmAction = .power("shutdown")
                     }
                 }
             }
         }
+    }
+
+    // MARK: - Task Manager Tab (Zero-Subprocess Incremental Telemetry)
+
+    @ViewBuilder
+    private func processesSection(_ snap: ProcessSnapshot) -> some View {
+        if !snap.supported {
+            infoBanner(snap.error.isEmpty ? snap.note : snap.error, warning: !snap.ok)
+        } else {
+            if !snap.ok && !snap.error.isEmpty {
+                infoBanner(snap.error, warning: true)
+            } else if !snap.allowRemoteProcess && !activeEndpoint.isLocal {
+                infoBanner("只读模式：目标电脑已在设置中关闭远程结束进程与启动应用权限（仍可查看实时监控）。", warning: false)
+            }
+
+            // 1. Live 4-Card Telemetry Strip (4 cols on Mac, 2x2 on iPhone)
+            let m = snap.metrics
+            let memPct = m.memTotalMb > 0 ? min(100, max(0, Double(m.memUsedMb) / Double(m.memTotalMb) * 100.0)) : 0
+            let cpuTint = m.cpuPct >= 80 ? HubPalette.danger : (m.cpuPct >= 50 ? HubPalette.amber : HubPalette.sage)
+            let memTint = memPct >= 85 ? HubPalette.danger : (memPct >= 65 ? HubPalette.amber : HubPalette.sage)
+            let metricCols = [GridItem(.adaptive(minimum: 148), spacing: 10)]
+
+            LazyVGrid(columns: metricCols, spacing: 10) {
+                metricCard(
+                    title: "处理器 CPU",
+                    value: String(format: "%.1f%%", m.cpuPct),
+                    sub: "共 \(m.processCount) 个进程",
+                    fraction: m.cpuPct / 100.0,
+                    tint: cpuTint
+                )
+                metricCard(
+                    title: "内存 RAM",
+                    value: String(format: "%.0f%%", memPct),
+                    sub: String(format: "%.1f / %.1f GB", Double(m.memUsedMb) / 1024.0, Double(m.memTotalMb) / 1024.0),
+                    fraction: memPct / 100.0,
+                    tint: memTint
+                )
+                metricCard(
+                    title: "网络流量",
+                    value: "↓ \(formatRate(m.netRxKbps))",
+                    sub: "↑ \(formatRate(m.netTxKbps))",
+                    fraction: nil,
+                    tint: HubPalette.amber
+                )
+                metricCard(
+                    title: "磁盘读写",
+                    value: "读 \(formatRate(m.diskReadKbps))",
+                    sub: "写 \(formatRate(m.diskWriteKbps))",
+                    fraction: nil,
+                    tint: HubPalette.sage
+                )
+            }
+
+            // 2. Search + Sort + Filter + Launcher Toolbar
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(HubPalette.inkMuted)
+                    TextField("搜索进程名称或 PID（如 chrome / qqmusic）", text: $procQuery)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(HubPalette.inkPrimary)
+                        .onChange(of: procQuery) { _ in
+                            searchTask?.cancel()
+                            searchTask = Task {
+                                try? await Task.sleep(nanoseconds: 250_000_000)
+                                if Task.isCancelled { return }
+                                lastProcessRev = 0
+                                await refreshOnce(renew: true)
+                            }
+                        }
+                    if !procQuery.isEmpty {
+                        Button {
+                            procQuery = ""
+                            lastProcessRev = 0
+                            Task { await refreshOnce(renew: true) }
+                        } label: {
+                            Text("清空").font(.caption.weight(.semibold)).foregroundStyle(HubPalette.inkSecondary)
+                                .padding(.horizontal, 8).frame(minHeight: 28)
+                        }
+                        .buttonStyle(HubExactButtonStyle(fill: HubPalette.bgCard, cornerRadius: 8))
+                    }
+                }
+                .padding(.horizontal, 12).frame(minHeight: 42)
+                .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HubPalette.hairline))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        procFilterPill("按 CPU", active: procSort == "cpu", tint: HubPalette.amber, tip: "按处理器占用降序") {
+                            procSort = "cpu"; lastProcessRev = 0; Task { await refreshOnce(renew: true) }
+                        }
+                        procFilterPill("按内存", active: procSort == "mem", tint: HubPalette.amber, tip: "按内存占用降序") {
+                            procSort = "mem"; lastProcessRev = 0; Task { await refreshOnce(renew: true) }
+                        }
+                        procFilterPill("按名称", active: procSort == "name", tint: HubPalette.amber, tip: "按进程名称排序") {
+                            procSort = "name"; lastProcessRev = 0; Task { await refreshOnce(renew: true) }
+                        }
+                        procFilterPill(procAppsOnly ? "仅桌面应用 · 开" : "仅桌面应用", active: procAppsOnly, tint: HubPalette.sage, tip: "仅显示带可见桌面窗口的前台应用") {
+                            procAppsOnly.toggle(); lastProcessRev = 0; Task { await refreshOnce(renew: true) }
+                        }
+                        procFilterPill(showLaunchDrawer ? "收起启动 (\(snap.apps.count))" : "启动应用 (\(snap.apps.count))", active: showLaunchDrawer, tint: HubPalette.amber, tip: "展开目标电脑白名单应用一键启动") {
+                            showLaunchDrawer.toggle()
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(HubPalette.bgCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HubPalette.hairline))
+
+            // 3. Expandable Safe App Launcher
+            if showLaunchDrawer {
+                sectionCard(title: "快速启动应用", subtitle: "仅列出目标电脑本机白名单应用，点击即在目标电脑桌面打开") {
+                    if snap.apps.isEmpty {
+                        Text("目标电脑暂未发现可启动的桌面应用。").font(.footnote).foregroundStyle(HubPalette.inkMuted)
+                    } else {
+                        let cols = [GridItem(.adaptive(minimum: 185), spacing: 10)]
+                        LazyVGrid(columns: cols, spacing: 10) {
+                            ForEach(snap.apps) { app in
+                                actionTile(icon: "play.circle.fill", title: app.name, subtitle: app.subtitle) {
+                                    runProcessAction(ProcessActionRequest(action: "launch", appId: app.id), okToast: "已启动「\(app.name)」")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Virtualized Top-80 Process List
+            let canControl = snap.allowRemoteProcess || activeEndpoint.isLocal
+            sectionCard(
+                title: "运行中进程（显示 \(snap.processes.count) / 共 \(m.processCount)）",
+                subtitle: snap.note.isEmpty ? "「关闭」温和退出，「强杀」强制结束并二次确认" : snap.note
+            ) {
+                if snap.processes.isEmpty {
+                    Text("没有匹配当前筛选条件的进程，可清空搜索词或关闭「仅桌面应用」。")
+                        .font(.footnote).foregroundStyle(HubPalette.inkMuted).padding(.vertical, 6)
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(snap.processes) { proc in
+                            processRow(proc, canControl: canControl)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func processRow(_ proc: ProcessItem, canControl: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(proc.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HubPalette.inkPrimary)
+                            .lineLimit(1)
+                        if proc.hasWindow {
+                            Text("桌面应用")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(HubPalette.amber)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(HubPalette.amberSoft, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        } else if proc.isProtected {
+                            Text("系统保护")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(HubPalette.sage)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(HubPalette.sage.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                    Text("PID \(proc.pid) · \(proc.threads) 线程")
+                        .font(.caption2).foregroundStyle(HubPalette.inkMuted)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(String(format: "CPU %.1f%%", proc.cpuPct))
+                        .font(.caption.bold().monospacedDigit())
+                        .foregroundStyle(proc.cpuPct >= 40 ? HubPalette.danger : (proc.cpuPct >= 10 ? HubPalette.amber : HubPalette.inkSecondary))
+                    Text(formatMemory(proc.memMb))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HubPalette.inkPrimary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if proc.canFocus && canControl {
+                    Button {
+                        runProcessAction(ProcessActionRequest(action: "focus", pid: proc.pid), okToast: "已置顶「\(proc.name)」")
+                    } label: {
+                        Text("置顶窗口").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).frame(minHeight: 38)
+                    }
+                    .buttonStyle(HubExactButtonStyle(fill: HubPalette.bgCard, cornerRadius: 10))
+                    .help("将「\(proc.name)」切到目标电脑最前")
+                }
+
+                if proc.isProtected {
+                    Text("系统关键进程 · 禁止远程结束")
+                        .font(.caption2).foregroundStyle(HubPalette.sage)
+                        .padding(.horizontal, 10).frame(minHeight: 34)
+                        .background(HubPalette.sage.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else if canControl {
+                    if proc.hasWindow {
+                        Button {
+                            runProcessAction(ProcessActionRequest(action: "close", pid: proc.pid), okToast: "已温和关闭「\(proc.name)」")
+                        } label: {
+                            Text("温和关闭").font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12).frame(minHeight: 38)
+                        }
+                        .buttonStyle(HubExactButtonStyle(fill: HubPalette.bgCard, cornerRadius: 10))
+                        .help("发送常规关闭请求，允许程序提示保存")
+                    }
+
+                    Button {
+                        confirmAction = .killProcess(proc)
+                    } label: {
+                        Text("强杀进程").font(.caption.weight(.bold))
+                            .foregroundStyle(Color(red: 1, green: 0.82, blue: 0.82))
+                            .padding(.horizontal, 12).frame(minHeight: 38)
+                    }
+                    .buttonStyle(HubExactButtonStyle(fill: HubPalette.dangerSoft, border: HubPalette.danger.opacity(0.55), cornerRadius: 10))
+                    .help("强制终止进程「\(proc.name)」(需二次确认)")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(12)
+        .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(proc.hasWindow ? HubPalette.amber.opacity(0.32) : HubPalette.hairline)
+        )
+    }
+
+    private func metricCard(title: String, value: String, sub: String, fraction: Double?, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(HubPalette.inkSecondary)
+            Text(value).font(.title3.bold().monospacedDigit()).foregroundStyle(tint).lineLimit(1)
+            Text(sub).font(.caption2.monospacedDigit()).foregroundStyle(HubPalette.inkMuted).lineLimit(1)
+            if let f = fraction {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.16)).frame(height: 5)
+                        Capsule().fill(tint).frame(width: max(4, geo.size.width * CGFloat(min(1, max(0, f)))), height: 5)
+                    }
+                }
+                .frame(height: 6)
+                .padding(.top, 4)
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HubPalette.bgCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(HubPalette.hairline))
+    }
+
+    private func procFilterPill(_ label: String, active: Bool, tint: Color, tip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? tint : HubPalette.inkSecondary)
+                .padding(.horizontal, 12).frame(minHeight: 38)
+        }
+        .buttonStyle(HubExactButtonStyle(
+            fill: active ? tint.opacity(0.18) : HubPalette.bgDeep,
+            border: active ? tint : HubPalette.hairline,
+            cornerRadius: 10
+        ))
+        .help(tip)
+    }
+
+    private func runProcessAction(_ req: ProcessActionRequest, okToast: String) {
+        Task {
+            let next = await engine.sendProcessAction(targetDeviceId: activeEndpoint.id, action: req)
+            if activeTab == "processes" {
+                processSnap = next
+                lastProcessRev = next.rev
+            }
+            showToast(next.ok ? okToast : next.error)
+        }
+    }
+
+    private func formatMemory(_ mb: Double) -> String {
+        mb >= 1024 ? String(format: "%.2f GB", mb / 1024.0) : String(format: "%.0f MB", mb)
+    }
+
+    private func formatRate(_ kbps: Double) -> String {
+        kbps >= 1024 ? String(format: "%.1f MB/s", kbps / 1024.0) : String(format: "%.0f KB/s", kbps)
     }
 
     // MARK: - Helpers
@@ -672,6 +987,8 @@ struct ControlHubSheet: View {
         targetId = id
         audioSnap = nil
         displaySnap = nil
+        processSnap = nil
+        lastProcessRev = 0
         loading = true
         Task {
             await engine.releaseLease(targetDeviceId: prev)
@@ -684,7 +1001,8 @@ struct ControlHubSheet: View {
         pollTask = Task {
             await refreshOnce(renew: true)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                let waitNs: UInt64 = activeTab == "processes" ? 2_500_000_000 : 3_000_000_000
+                try? await Task.sleep(nanoseconds: waitNs)
                 if Task.isCancelled { break }
                 await refreshOnce(renew: true)
             }
@@ -700,6 +1018,25 @@ struct ControlHubSheet: View {
             let snap = await engine.fetchAudioSnapshot(targetDeviceId: tid)
             if activeEndpoint.id == tid && activeTab == "audio" && nowMillisCompat() >= lockSliderUntilMs {
                 audioSnap = snap
+                loading = false
+            }
+        } else if tab == "processes" {
+            let snap = await engine.fetchProcessSnapshot(
+                targetDeviceId: tid,
+                sinceRev: lastProcessRev,
+                sort: procSort,
+                query: procQuery,
+                appsOnly: procAppsOnly,
+                limit: 80
+            )
+            if activeEndpoint.id == tid && activeTab == "processes" {
+                if snap.unchanged, var existing = processSnap {
+                    existing.metrics = snap.metrics
+                    processSnap = existing
+                } else {
+                    processSnap = snap
+                    lastProcessRev = snap.rev
+                }
                 loading = false
             }
         } else {
@@ -805,7 +1142,7 @@ struct MenuBarQuickPopoverView: View {
                         .padding(.horizontal, 10).frame(minHeight: 32)
                 }
                 .buttonStyle(HubExactButtonStyle(fill: HubPalette.amberSoft, border: HubPalette.amber, cornerRadius: 9))
-                .help("打开完整聚合中控台（混音、多屏亮度、电源）")
+                .help("打开完整聚合中控台（音频混音、任务管理、多屏亮度与电源）")
             }
 
             // Device pills

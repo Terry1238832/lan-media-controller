@@ -100,20 +100,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
+            dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
+          ls -lh dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v5.0.0-alpha.1-macOS.dmg
+          path: dist/LanMediaController-v5.0.0-alpha.2-macOS.dmg
 
       - name: Render native macOS preview
         if: inputs.previews
@@ -168,7 +168,7 @@ jobs:
           for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
             test -s "Payload/LanMediaController.app/$f"
           done
-          zip -qry dist/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa Payload
+          zip -qry dist/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa Payload
           unzip -tq dist/*.ipa
 
       - uses: actions/upload-artifact@v4
@@ -223,14 +223,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe
+          path: dist/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -255,7 +255,7 @@ jobs:
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon
           mkdir -p dist
-          apk=dist/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk
+          apk=dist/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
@@ -292,7 +292,7 @@ jobs:
           path: checks/
 
   publish-release:
-    name: Publish GitHub Pre-release v5.0.0-alpha.1
+    name: Publish GitHub Pre-release v5.0.0-alpha.2
     needs: [build-macos, build-ios, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -302,43 +302,45 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v5.0.0-alpha.1
+      - name: Create or update Pre-release v5.0.0-alpha.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v5.0.0-alpha.1"
+          TAG="v5.0.0-alpha.2"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 声屿 Sound Isle v5.0.0-alpha.1（Phase 1：聚合中控台 + 桌面快捷浮窗 + 超低占用按需调度）
+          ## 声屿 Sound Isle v5.0.0-alpha.2（Phase 2：按需增量任务管理器 + 安全启动应用）
 
-          在保留声屿 4.0 全景海岸体验与四端媒体控台的基础上，上线 **Phase 1 聚合中控底座与快捷控台**：
-          - **超低占用按需租约调度（Protocol v4）**：新增 `LeaseManager`（8 秒自动过期回收）与自适应退避心跳（无对端无租约时静默降频），打开中控台自动挂起海岸渲染动画，关闭立即释放采集资源；全线 `/api/lmc/v2/*` 接口实施私网 IP 校验 + 防浏览器 CSRF 请求头护栏；
-          - **桌面端一键快捷浮窗**：
-            - **macOS**：左键点击顶部菜单栏图标弹出原生 `NSPopover` 快捷控制浮窗（切设备、播控、主音量、息屏/唤醒/防休眠/锁屏、直达完整中控台），右键保留经典菜单，支持 `Cmd+K`；
-            - **Windows**：左键点击右下角系统托盘图标在任务栏上方弹出同款无边框快捷控制浮窗（点外部或 `Esc` 自动收起并释放租约），右键保留托盘菜单，支持 `Ctrl+K`；
-          - **音频中控与分应用混音**：Windows 原生 CoreAudio 支持主音量/静音、输出设备一键切换与**分应用独立音量混音**；macOS 原生 CoreAudio 支持主音量/静音、输出设备切换及运行中的 Apple Music / Spotify / VLC 独立音量；Android / iOS 手机端可远程控制电脑全套音频与混音（Android 兼本机媒体音量）；
-          - **屏幕亮度与安全电源控制**：多显示器亮度调节（Win 内置 WMI + 外接 DDC/CI；Mac 内置屏幕）、息屏/唤醒、防休眠常亮、锁屏，以及带**二次确认 + 5 秒可随时撤回倒计时 + 本机总开关**的睡眠/重启/关机控制；
-          - **精细交互打磨**：所有按钮可见圆角即精确点击热区（不卡手、无死区）、滑块支持点轨直达与防回弹锁定，每个功能卡配有清晰具体的中文说明与悬停提示。
+          在 Phase 1（按需租约底座、桌面快捷小窗、音频分应用混音、多屏亮度与安全电源）的基础上，正式上线 **Phase 2 跨端按需增量任务管理器**：
+          - **绝对零子进程 & 租约按需采集**：
+            - **Windows**：纯原生 Win32 API（`CreateToolhelp32Snapshot`、`GetSystemTimes`、`GlobalMemoryStatusEx`、`K32GetProcessMemoryInfo`、`GetProcessTimes`、`GetProcessIoCounters`、`EnumWindows`），不派生任何外部命令子进程；
+            - **macOS**：纯原生 Darwin / Mach / `libproc` / `NSWorkspace`（含 `mach_timebase_info` 精确适配 Apple Silicon 与 Intel CPU 占比、物理内存、网卡吞吐与磁盘 IO），零 `ps`/`top` 子进程；
+            - 仅在有设备停留在「任务管理」页时才按 2.2 秒激活采样；切离页面、关闭中控台或 8 秒租约过期后立即停表并清空缓存，后台静默零占用；服务端支持 `sinceRev` 增量短路与 Top 80 排序过滤。
+          - **四端实时监控与精细操控界面**：
+            - 顶部 4 项实时监控卡片（CPU、RAM、网络流量、磁盘读写）带动态负载配色进度条；
+            - 搜索进程名或 PID（自动防抖且刷新时不失焦）、按 CPU / 内存 / 名称排序、「仅看桌面应用」一键过滤；
+            - **安全进程操控**：桌面应用支持「置顶窗口」「温和关闭」，通用进程支持带**二次确认弹窗**的「强杀进程」，内置系统核心与声屿自身保护名单（防误杀蓝屏/崩溃），并在 Windows/macOS 设置中新增「允许远程结束进程与启动应用」总开关；
+            - **本机白名单应用启动器**：仅允许启动被控端本机发现的常用/已安装桌面应用（不开放任意远程命令执行接口）。
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.1 (Phase 1：聚合中控台 + 桌面快捷浮窗)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.2 (Phase 2：按需增量任务管理器)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.1-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.2-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.1-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.1-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.1-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.1-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-alpha.2-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-alpha.2-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-alpha.2-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-alpha.2-Android-Unsigned.apk \
               --repo "${{ github.repository }}" \
-              --title "v5.0.0-alpha.1 (Phase 1：聚合中控台 + 桌面快捷浮窗)" \
+              --title "v5.0.0-alpha.2 (Phase 2：按需增量任务管理器)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

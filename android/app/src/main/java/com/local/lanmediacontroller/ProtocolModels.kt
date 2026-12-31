@@ -270,6 +270,115 @@ data class DisplayPowerSnapshot(
     }
 }
 
+data class SystemMetrics(
+    val cpuPct: Double = 0.0,
+    val memUsedMb: Long = 0L,
+    val memTotalMb: Long = 0L,
+    val netRxKbps: Double = 0.0,
+    val netTxKbps: Double = 0.0,
+    val diskReadKbps: Double = 0.0,
+    val diskWriteKbps: Double = 0.0,
+    val processCount: Int = 0,
+    val uptimeSec: Long = 0L
+) {
+    companion object {
+        fun fromJson(o: JSONObject?): SystemMetrics {
+            if (o == null) return SystemMetrics()
+            return SystemMetrics(
+                cpuPct = o.optDouble("cpuPct", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                memUsedMb = o.optLong("memUsedMb", 0L),
+                memTotalMb = o.optLong("memTotalMb", 0L),
+                netRxKbps = o.optDouble("netRxKbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                netTxKbps = o.optDouble("netTxKbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                diskReadKbps = o.optDouble("diskReadKbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                diskWriteKbps = o.optDouble("diskWriteKbps", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                processCount = o.optInt("processCount", 0),
+                uptimeSec = o.optLong("uptimeSec", 0L)
+            )
+        }
+    }
+}
+
+data class ProcessItem(
+    val pid: Int = 0,
+    val name: String = "",
+    val cpuPct: Double = 0.0,
+    val memMb: Double = 0.0,
+    val threads: Int = 0,
+    val hasWindow: Boolean = false,
+    val isProtected: Boolean = false,
+    val canFocus: Boolean = false,
+    val path: String = ""
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ProcessItem(
+            pid = o.optInt("pid", 0),
+            name = o.optString("name", ""),
+            cpuPct = o.optDouble("cpuPct", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            memMb = o.optDouble("memMb", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+            threads = o.optInt("threads", 0),
+            hasWindow = o.optBoolean("hasWindow", false),
+            isProtected = o.optBoolean("isProtected", false),
+            canFocus = o.optBoolean("canFocus", false),
+            path = o.optString("path", "")
+        )
+    }
+}
+
+data class LaunchableApp(
+    val id: String = "",
+    val name: String = "",
+    val subtitle: String = ""
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = LaunchableApp(
+            id = o.optString("id", ""),
+            name = o.optString("name", ""),
+            subtitle = o.optString("subtitle", "")
+        )
+    }
+}
+
+data class ProcessSnapshot(
+    val ok: Boolean = true,
+    val error: String = "",
+    val supported: Boolean = true,
+    val allowRemoteProcess: Boolean = true,
+    val rev: Long = 0L,
+    val unchanged: Boolean = false,
+    val metrics: SystemMetrics = SystemMetrics(),
+    val processes: List<ProcessItem> = emptyList(),
+    val apps: List<LaunchableApp> = emptyList(),
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ProcessSnapshot {
+            val procs = ArrayList<ProcessItem>()
+            o.optJSONArray("processes")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { procs.add(ProcessItem.fromJson(it)) }
+            }
+            val apps = ArrayList<LaunchableApp>()
+            o.optJSONArray("apps")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { apps.add(LaunchableApp.fromJson(it)) }
+            }
+            return ProcessSnapshot(
+                ok = o.optBoolean("ok", true),
+                error = o.optString("error", ""),
+                supported = o.optBoolean("supported", true),
+                allowRemoteProcess = o.optBoolean("allowRemoteProcess", true),
+                rev = o.optLong("rev", 0L),
+                unchanged = o.optBoolean("unchanged", false),
+                metrics = SystemMetrics.fromJson(o.optJSONObject("metrics")),
+                processes = procs,
+                apps = apps,
+                note = o.optString("note", ""),
+                updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }
+    }
+}
+
 object FormatUtil {
     fun formatSeconds(seconds: Double): String {
         val clamped = max(0, floor(seconds).toInt())

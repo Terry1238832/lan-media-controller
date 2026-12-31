@@ -178,6 +178,8 @@
                                   Foreground="#FAF9FC" Click="ToggleAutoStart"/>
                         <CheckBox x:Name="AllowRemotePowerCheck" Content="允许局域网设备远程控制本机睡眠/重启/关机" Margin="0,10,0,0" VerticalContentAlignment="Center"
                                   Foreground="#FAF9FC" Click="ToggleRemotePower"/>
+                        <CheckBox x:Name="AllowRemoteProcessCheck" Content="允许局域网设备远程结束进程与启动应用" Margin="0,10,0,0" VerticalContentAlignment="Center"
+                                  Foreground="#FAF9FC" Click="ToggleRemoteProcess"/>
                         <TextBlock x:Name="SettingsStatus" Foreground="#F5C592" Margin="0,8,0,0" MinHeight="19" FontSize="13"/>
                         <Border Height="1" Background="#303C52" Margin="0,4,0,18"/>
 

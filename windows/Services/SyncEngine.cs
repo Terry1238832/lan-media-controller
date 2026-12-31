@@ -24,16 +24,19 @@ public sealed class SyncEngine : IDisposable
     private readonly LeaseManager _leases = new();
     private readonly WindowsAudioService _audio = new();
     private readonly WindowsDisplayPowerService _displayPower = new();
+    private readonly WindowsProcessService _processes = new();
     private readonly HttpClient _scanClient;
     private readonly HttpClient _syncClient;
     private readonly object _stateLock = new();
 
-    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power" };
+    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power", "processes" };
 
     public LeaseManager Leases => _leases;
     public WindowsAudioService Audio => _audio;
     public WindowsDisplayPowerService DisplayPower => _displayPower;
+    public WindowsProcessService Processes => _processes;
     public bool AllowRemotePower => _displayPower.AllowRemotePower;
+    public bool AllowRemoteProcess => _processes.AllowRemoteProcess;
 
     private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
     private readonly Dictionary<string, List<CommandPacket>> _pendingOutgoingCmds = new();
@@ -80,6 +83,11 @@ public sealed class SyncEngine : IDisposable
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         };
         _syncClient = new HttpClient(syncHandler) { Timeout = TimeSpan.FromSeconds(2.5) };
+
+        _leases.TopicActivationChanged += (topic, active) =>
+        {
+            if (topic == "processes") _processes.SetLeaseActive(active);
+        };
     }
 
     private void LoadOrCreateConfig()
@@ -94,6 +102,7 @@ public sealed class SyncEngine : IDisposable
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceId)) DeviceId = cfg.DeviceId.Trim();
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceName)) DeviceName = cfg.DeviceName.Trim();
                     _displayPower.AllowRemotePower = cfg.AllowRemotePower;
+                    _processes.AllowRemoteProcess = cfg.AllowRemoteProcess;
                 }
             }
         }
@@ -117,7 +126,8 @@ public sealed class SyncEngine : IDisposable
             {
                 DeviceId = DeviceId,
                 DeviceName = DeviceName,
-                AllowRemotePower = _displayPower.AllowRemotePower
+                AllowRemotePower = _displayPower.AllowRemotePower,
+                AllowRemoteProcess = _processes.AllowRemoteProcess
             }, ProtocolJson.Options);
             File.WriteAllText(ConfigPath, json, Encoding.UTF8);
             return true;
@@ -177,6 +187,21 @@ public sealed class SyncEngine : IDisposable
             if (!SaveConfig())
             {
                 _displayPower.AllowRemotePower = prev;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public bool SaveAllowRemoteProcess(bool allowed)
+    {
+        lock (_stateLock)
+        {
+            var prev = _processes.AllowRemoteProcess;
+            _processes.AllowRemoteProcess = allowed;
+            if (!SaveConfig())
+            {
+                _processes.AllowRemoteProcess = prev;
                 return false;
             }
         }
@@ -752,6 +777,21 @@ public sealed class SyncEngine : IDisposable
                 var req = JsonSerializer.Deserialize<DisplayPowerActionRequest>(body, ProtocolJson.Options) ?? new DisplayPowerActionRequest();
                 return (200, JsonSerializer.Serialize(_displayPower.ExecuteAction(req, isRemote: true), ProtocolJson.Options));
             }
+            if (route == "/api/lmc/v2/processes" && method == "GET")
+            {
+                var qp = ParseQueryString(path);
+                long.TryParse(qp.GetValueOrDefault("sinceRev", "0"), out var sinceRev);
+                var sort = qp.GetValueOrDefault("sort", "cpu");
+                var q = qp.GetValueOrDefault("q", "");
+                bool appsOnly = qp.GetValueOrDefault("appsOnly", "0") is "1" or "true" or "True";
+                int.TryParse(qp.GetValueOrDefault("limit", "80"), out var limit);
+                return (200, JsonSerializer.Serialize(_processes.GetSnapshot(sinceRev, sort, q, appsOnly, limit > 0 ? limit : 80), ProtocolJson.Options));
+            }
+            if (route == "/api/lmc/v2/processes/action" && method == "POST")
+            {
+                var req = JsonSerializer.Deserialize<ProcessActionRequest>(body, ProtocolJson.Options) ?? new ProcessActionRequest();
+                return (200, JsonSerializer.Serialize(_processes.ExecuteAction(req, isRemote: true), ProtocolJson.Options));
+            }
             return (404, "{\"ok\":false,\"error\":\"未知控制接口\"}");
         }
         catch (Exception ex)
@@ -864,6 +904,49 @@ public sealed class SyncEngine : IDisposable
             return new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "设备离线" };
         var res = await SendV2JsonAsync<DisplayPowerSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/display/action", action);
         return res ?? new DisplayPowerSnapshot { Ok = false, Supported = false, Error = "屏幕或电源指令发送失败" };
+    }
+
+    public async Task<ProcessSnapshot> GetProcessSnapshotAsync(
+        string targetDeviceId,
+        long sinceRev = 0,
+        string sort = "cpu",
+        string query = "",
+        bool appsOnly = false,
+        int limit = 80)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _processes.GetSnapshot(sinceRev, sort, query, appsOnly, limit));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ProcessSnapshot { Ok = false, Supported = false, Error = "设备离线或未找到地址" };
+        var url = $"/api/lmc/v2/processes?sinceRev={sinceRev}&sort={Uri.EscapeDataString(sort)}&q={Uri.EscapeDataString(query)}&appsOnly={(appsOnly ? 1 : 0)}&limit={limit}";
+        var res = await SendV2JsonAsync<ProcessSnapshot>(HttpMethod.Get, ip, port, url);
+        return res ?? new ProcessSnapshot { Ok = false, Supported = false, Error = "该设备暂不支持任务管理器（请更新至 5.0-alpha.2）" };
+    }
+
+    public async Task<ProcessSnapshot> SendProcessActionAsync(string targetDeviceId, ProcessActionRequest action)
+    {
+        if (targetDeviceId == DeviceId)
+            return await Task.Run(() => _processes.ExecuteAction(action, isRemote: false));
+        if (!TryResolvePeerEndpoint(targetDeviceId, out var ip, out var port))
+            return new ProcessSnapshot { Ok = false, Supported = false, Error = "设备离线" };
+        var res = await SendV2JsonAsync<ProcessSnapshot>(HttpMethod.Post, ip, port, "/api/lmc/v2/processes/action", action);
+        return res ?? new ProcessSnapshot { Ok = false, Supported = false, Error = "进程操作发送失败" };
+    }
+
+    private static Dictionary<string, string> ParseQueryString(string path)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int qIdx = path.IndexOf('?');
+        if (qIdx < 0 || qIdx + 1 >= path.Length) return map;
+        foreach (var pair in path[(qIdx + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            var k = Uri.UnescapeDataString(pair[..eq].Replace('+', ' '));
+            var v = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
+            map[k] = v;
+        }
+        return map;
     }
 
     // ==================== Unified Ingestion ====================
@@ -1047,6 +1130,7 @@ public sealed class SyncEngine : IDisposable
     {
         _cts.Cancel();
         _heartbeatTimer?.Dispose();
+        _processes.Dispose();
         _displayPower.Dispose();
         _media.Dispose();
         try { _udpClient?.Close(); } catch { }

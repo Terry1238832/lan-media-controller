@@ -17,10 +17,11 @@ final class SyncEngine: ObservableObject {
     @Published var isScanning: Bool = false
     @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
     @Published var allowRemotePower: Bool = true
+    @Published var allowRemoteProcess: Bool = true
     @Published var uiTick: Int64 = nowMillis()
 
     let deviceId: String
-    static let localCapabilities: [String] = ["media", "audio", "display", "power"]
+    static let localCapabilities: [String] = ["media", "audio", "display", "power", "processes"]
 
     private var localSubnet: String = ""
     private var resolvedRealSSID: String = ""
@@ -31,6 +32,7 @@ final class SyncEngine: ObservableObject {
     private let leaseManager = ControlLeaseManager()
     private let audioController = MacAudioController()
     private let displayPowerController = MacDisplayPowerController()
+    private let processService = MacProcessTelemetryService()
     // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
     private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macudprecv", qos: .utility)
     private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.machttp", qos: .userInitiated)
@@ -84,6 +86,17 @@ final class SyncEngine: ObservableObject {
         let remotePower = defaults.object(forKey: "lmc_v4_allow_remote_power") as? Bool ?? true
         self.allowRemotePower = remotePower
         self.displayPowerController.allowRemotePower = remotePower
+
+        let remoteProcess = defaults.object(forKey: "lmc_v4_allow_remote_process") as? Bool ?? true
+        self.allowRemoteProcess = remoteProcess
+        self.processService.allowRemoteProcess = remoteProcess
+
+        let procSvc = self.processService
+        self.leaseManager.onTopicActivationChanged = { topic, active in
+            if topic == "processes" {
+                procSvc.setLeaseActive(active)
+            }
+        }
     }
 
     func start() {
@@ -139,6 +152,7 @@ final class SyncEngine: ObservableObject {
     func stop() {
         heartbeatTimer?.invalidate()
         uiTickerTimer?.invalidate()
+        processService.setLeaseActive(false)
         displayPowerController.stop()
         mediaController.stop()
         httpListener?.cancel()
@@ -153,6 +167,12 @@ final class SyncEngine: ObservableObject {
         allowRemotePower = allowed
         displayPowerController.allowRemotePower = allowed
         UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_power")
+    }
+
+    func setAllowRemoteProcess(_ allowed: Bool) {
+        allowRemoteProcess = allowed
+        processService.allowRemoteProcess = allowed
+        UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_process")
     }
 
     func setAutoStart(_ enabled: Bool) {
@@ -670,6 +690,25 @@ final class SyncEngine: ObservableObject {
             let dispCtrl = self.displayPowerController
             let snap = await Task.detached(priority: .userInitiated) { dispCtrl.executeAction(req, isRemote: true) }.value
             return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("GET", "/api/lmc/v2/processes"):
+            let comps = URLComponents(string: "http://localhost" + path)
+            var qp: [String: String] = [:]
+            for item in comps?.queryItems ?? [] { qp[item.name.lowercased()] = item.value ?? "" }
+            let sinceRev = Int64(qp["sincerev"] ?? "0") ?? 0
+            let sort = qp["sort"] ?? "cpu"
+            let q = qp["q"] ?? ""
+            let appsOnly = (qp["appsonly"] ?? "0") == "1" || (qp["appsonly"] ?? "").lowercased() == "true"
+            let limit = Int(qp["limit"] ?? "80") ?? 80
+            let procSvc = self.processService
+            let snap = await Task.detached(priority: .userInitiated) {
+                procSvc.getSnapshot(sinceRev: sinceRev, sort: sort, query: q, appsOnly: appsOnly, limit: limit)
+            }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
+        case ("POST", "/api/lmc/v2/processes/action"):
+            let req = (try? JSONDecoder().decode(ProcessActionRequest.self, from: bodyData)) ?? ProcessActionRequest(action: "")
+            let procSvc = self.processService
+            let snap = await Task.detached(priority: .userInitiated) { procSvc.executeAction(req, isRemote: true) }.value
+            return (200, (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8))
         default:
             return (404, Data("{\"ok\":false,\"error\":\"未知控制接口\"}".utf8))
         }
@@ -762,6 +801,51 @@ final class SyncEngine: ObservableObject {
         let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
         let res: DisplayPowerSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/display/action", payload: action)
         return res ?? DisplayPowerSnapshot(ok: false, error: "屏幕或电源指令发送失败", supported: false)
+    }
+
+    func fetchProcessSnapshot(
+        targetDeviceId: String,
+        sinceRev: Int64 = 0,
+        sort: String = "cpu",
+        query: String = "",
+        appsOnly: Bool = false,
+        limit: Int = 80
+    ) async -> ProcessSnapshot {
+        if targetDeviceId == deviceId {
+            let svc = self.processService
+            return await Task.detached(priority: .userInitiated) {
+                svc.getSnapshot(sinceRev: sinceRev, sort: sort, query: query, appsOnly: appsOnly, limit: limit)
+            }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ProcessSnapshot(ok: false, error: "设备离线或未找到地址", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        var comps = URLComponents()
+        comps.path = "/api/lmc/v2/processes"
+        comps.queryItems = [
+            URLQueryItem(name: "sinceRev", value: String(sinceRev)),
+            URLQueryItem(name: "sort", value: sort),
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "appsOnly", value: appsOnly ? "1" : "0"),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        let path = comps.string ?? "/api/lmc/v2/processes"
+        let res: ProcessSnapshot? = await sendV2Request(method: "GET", ip: peer.ip, port: port, path: path, payload: Optional<LeaseRequest>.none)
+        return res ?? ProcessSnapshot(ok: false, error: "该设备暂不支持任务管理器（请更新至 5.0-alpha.2）", supported: false)
+    }
+
+    func sendProcessAction(targetDeviceId: String, action: ProcessActionRequest) async -> ProcessSnapshot {
+        if targetDeviceId == deviceId {
+            let svc = self.processService
+            return await Task.detached(priority: .userInitiated) { svc.executeAction(action, isRemote: false) }.value
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else {
+            return ProcessSnapshot(ok: false, error: "设备离线", supported: false)
+        }
+        let port = peer.port > 0 ? peer.port : Int(Self.defaultPort)
+        let res: ProcessSnapshot? = await sendV2Request(method: "POST", ip: peer.ip, port: port, path: "/api/lmc/v2/processes/action", payload: action)
+        return res ?? ProcessSnapshot(ok: false, error: "进程操作发送失败", supported: false)
     }
 
     // MARK: - Unified Ingestion

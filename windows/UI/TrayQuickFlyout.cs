@@ -149,7 +149,7 @@ public sealed class TrayQuickFlyout : Window
         var openHubBtn = HubUiKit.CreateExactButton(
             new TextBlock { Text = "完整中控台", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = HubUiKit.Solid(HubUiKit.AccentAmber), HorizontalAlignment = HorizontalAlignment.Center },
             HubUiKit.AccentAmberSoft, Color.FromArgb(68, 233, 152, 83), Color.FromArgb(96, 233, 152, 83), HubUiKit.AccentAmber,
-            cornerRadius: 10, padding: new Thickness(10, 6, 10, 6), minHeight: 34, tooltip: "打开包含分应用混音、多屏亮度与电源控制的完整中控台");
+            cornerRadius: 10, padding: new Thickness(10, 6, 10, 6), minHeight: 34, tooltip: "打开包含分应用混音、任务管理、多屏亮度与电源控制的完整中控台");
         openHubBtn.Click += (_, _) =>
         {
             var id = _targetDeviceId;

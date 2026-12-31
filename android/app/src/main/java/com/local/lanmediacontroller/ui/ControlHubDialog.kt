@@ -10,7 +10,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -37,9 +39,29 @@ class ControlHubDialog(
     private var activeTab: String = "audio"
     private var audioSnap: AudioSnapshot? = null
     private var displaySnap: DisplayPowerSnapshot? = null
+    private var processSnap: ProcessSnapshot? = null
+    private var lastProcessRev: Long = 0L
+    private var procSort: String = "cpu"
+    private var procQuery: String = ""
+    private var procAppsOnly: Boolean = false
+    private var showLaunchDrawer: Boolean = false
     private var sliderLockUntilMs: Long = 0L
     private var lastSliderSentMs: Long = 0L
     private var showing = false
+
+    private var procRoot: LinearLayout? = null
+    private var procBannerSlot: LinearLayout? = null
+    private var procMetricsSlot: LinearLayout? = null
+    private var procFilterRow: LinearLayout? = null
+    private var procLaunchSlot: LinearLayout? = null
+    private var procListHeader: TextView? = null
+    private var procListSlot: LinearLayout? = null
+
+    private val searchDebounce = Runnable {
+        if (!showing || activeTab != "processes") return@Runnable
+        lastProcessRev = 0L
+        refreshActiveTab(renew = true)
+    }
 
     private lateinit var subtitleView: TextView
     private lateinit var deviceBar: LinearLayout
@@ -63,7 +85,7 @@ class ControlHubDialog(
         override fun run() {
             if (!showing) return
             refreshActiveTab(renew = true)
-            main.postDelayed(this, 3000)
+            main.postDelayed(this, if (activeTab == "processes") 2500L else 3000L)
         }
     }
 
@@ -93,6 +115,8 @@ class ControlHubDialog(
         dlg.setOnDismissListener {
             showing = false
             main.removeCallbacks(leasePoller)
+            main.removeCallbacks(searchDebounce)
+            procRoot = null
             SyncEngine.releaseLease(targetId)
             onDismissed()
         }
@@ -219,6 +243,9 @@ class ControlHubDialog(
                 targetId = dev.deviceId
                 audioSnap = null
                 displaySnap = null
+                processSnap = null
+                lastProcessRev = 0L
+                procRoot = null
                 SyncEngine.releaseLease(prev)
                 rebuildDevices()
                 renderLoading()
@@ -234,11 +261,12 @@ class ControlHubDialog(
 
     private fun rebuildTabs() {
         tabBar.removeAllViews()
-        addTab("audio", "音频与混音")
-        addTab("display", "屏幕与电源")
+        addTab("audio", "音频混音", addGap = true)
+        addTab("processes", "任务管理", addGap = true)
+        addTab("display", "屏幕电源", addGap = false)
     }
 
-    private fun addTab(id: String, title: String) {
+    private fun addTab(id: String, title: String, addGap: Boolean) {
         val active = activeTab == id
         val btn = makePillButton(
             label = title,
@@ -248,12 +276,14 @@ class ControlHubDialog(
         ) {
             if (activeTab == id) return@makePillButton
             activeTab = id
+            lastProcessRev = 0L
+            procRoot = null
             rebuildTabs()
             renderLoading()
             refreshActiveTab(renew = true)
         }
         btn.layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-            if (id == "audio") marginEnd = dp(8)
+            if (addGap) marginEnd = dp(6)
         }
         tabBar.addView(btn)
     }
@@ -282,6 +312,27 @@ class ControlHubDialog(
                     if (System.currentTimeMillis() < sliderLockUntilMs) return@post
                     audioSnap = snap
                     renderAudioTab(snap)
+                }
+            }
+        } else if (tab == "processes") {
+            SyncEngine.fetchProcessSnapshot(
+                targetDeviceId = tid,
+                sinceRev = lastProcessRev,
+                sort = procSort,
+                query = procQuery,
+                appsOnly = procAppsOnly,
+                limit = 80
+            ) { snap ->
+                main.post {
+                    if (!showing || targetId != tid || activeTab != "processes") return@post
+                    if (snap.unchanged && processSnap != null) {
+                        processSnap = processSnap!!.copy(metrics = snap.metrics)
+                        updateProcessMetricsOnly(processSnap!!)
+                        return@post
+                    }
+                    processSnap = snap
+                    lastProcessRev = snap.rev
+                    renderProcessesTab(snap)
                 }
             }
         } else {
@@ -358,6 +409,7 @@ class ControlHubDialog(
     }
 
     private fun renderAudioTab(snap: AudioSnapshot) {
+        procRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -487,6 +539,7 @@ class ControlHubDialog(
     }
 
     private fun renderDisplayTab(snap: DisplayPowerSnapshot) {
+        procRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -636,6 +689,379 @@ class ControlHubDialog(
             }
         }
     }
+
+    // ==================== Task Manager Tab (Persistent Search Input + Virtual Refresh) ====================
+
+    private fun renderProcessesTab(snap: ProcessSnapshot) {
+        if (!snap.supported) {
+            procRoot = null
+            bodyStack.removeAllViews()
+            addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
+            return
+        }
+
+        if (procRoot == null) {
+            bodyStack.removeAllViews()
+            val root = buildProcessTabShell()
+            procRoot = root
+            bodyStack.addView(root, MATCH_PARENT, WRAP_CONTENT)
+        }
+
+        val bannerSlot = procBannerSlot
+        if (bannerSlot != null) {
+            bannerSlot.removeAllViews()
+            if (!snap.ok && snap.error.isNotEmpty()) {
+                bannerSlot.addView(makeBannerView(snap.error, warning = true), MATCH_PARENT, WRAP_CONTENT)
+            } else if (!snap.allowRemoteProcess) {
+                bannerSlot.addView(makeBannerView("只读模式：目标电脑已关闭远程结束进程与启动应用权限（仍可查看实时监控）。", warning = false), MATCH_PARENT, WRAP_CONTENT)
+            }
+        }
+
+        updateProcessMetricsOnly(snap)
+        rebuildProcessFilters(snap.apps.size)
+        rebuildLaunchDrawer(snap)
+        rebuildProcessRows(snap)
+    }
+
+    private fun buildProcessTabShell(): LinearLayout {
+        val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        procBannerSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(procBannerSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        procMetricsSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(procMetricsSlot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // Persistent Search + Filter Card
+        val toolCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                setColor(bgCard)
+                setStroke(dp(1), borderSubtle)
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        val searchInput = EditText(activity).apply {
+            hint = "搜索进程名称或 PID（如 chrome / qqmusic）"
+            setHintTextColor(inkMuted)
+            setTextColor(inkPrimary)
+            textSize = 14f
+            setSingleLine()
+            setText(procQuery)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                setColor(bgDeep)
+                setStroke(dp(1), borderSubtle)
+                cornerRadius = dp(12).toFloat()
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    procQuery = s?.toString()?.trim() ?: ""
+                    main.removeCallbacks(searchDebounce)
+                    main.postDelayed(searchDebounce, 280L)
+                }
+            })
+        }
+        toolCard.addView(searchInput, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).apply { bottomMargin = dp(10) })
+
+        procFilterRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val filterScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(procFilterRow)
+        }
+        toolCard.addView(filterScroll, MATCH_PARENT, WRAP_CONTENT)
+        root.addView(toolCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        procLaunchSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(procLaunchSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        val listCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = GradientDrawable().apply {
+                setColor(bgCard)
+                setStroke(dp(1), borderSubtle)
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        procListHeader = TextView(activity).apply {
+            text = "运行中进程"
+            textSize = 15.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(inkPrimary)
+        }
+        listCard.addView(procListHeader)
+        listCard.addView(TextView(activity).apply {
+            text = "「温和关闭」允许保存，「强杀」将弹出二次确认"
+            textSize = 12f
+            setTextColor(inkSecondary)
+            setPadding(0, dp(3), 0, dp(10))
+        })
+        procListSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        listCard.addView(procListSlot, MATCH_PARENT, WRAP_CONTENT)
+        root.addView(listCard, MATCH_PARENT, WRAP_CONTENT)
+        return root
+    }
+
+    private fun updateProcessMetricsOnly(snap: ProcessSnapshot) {
+        val slot = procMetricsSlot ?: return
+        slot.removeAllViews()
+        val m = snap.metrics
+        val memPct = if (m.memTotalMb > 0) ((m.memUsedMb.toDouble() / m.memTotalMb.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0
+        val cpuTint = when { m.cpuPct >= 80 -> dangerCoral; m.cpuPct >= 50 -> accentAmber; else -> accentSage }
+        val memTint = when { memPct >= 85 -> dangerCoral; memPct >= 65 -> accentAmber; else -> accentSage }
+
+        val row1 = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(makeMetricBox("处理器 CPU", String.format("%.1f%%", m.cpuPct), "共 ${m.processCount} 个进程", m.cpuPct / 100.0, cpuTint),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        row1.addView(makeMetricBox("内存 RAM", String.format("%.0f%%", memPct), String.format("%.1f / %.1f GB", m.memUsedMb / 1024.0, m.memTotalMb / 1024.0), memPct / 100.0, memTint),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        slot.addView(row1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        val row2 = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(makeMetricBox("网络流量", "↓ ${formatRate(m.netRxKbps)}", "↑ ${formatRate(m.netTxKbps)}", null, accentAmber),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        row2.addView(makeMetricBox("磁盘读写", "读 ${formatRate(m.diskReadKbps)}", "写 ${formatRate(m.diskWriteKbps)}", null, accentSage),
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        slot.addView(row2, MATCH_PARENT, WRAP_CONTENT)
+    }
+
+    private fun makeMetricBox(title: String, value: String, sub: String, fraction: Double?, tint: Int): LinearLayout {
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(bgCard)
+                setStroke(dp(1), borderSubtle)
+                cornerRadius = dp(14).toFloat()
+            }
+        }
+        box.addView(TextView(activity).apply { text = title; textSize = 11.5f; setTextColor(inkSecondary) })
+        box.addView(TextView(activity).apply {
+            text = value; textSize = 18f; setTypeface(Typeface.MONOSPACE, Typeface.BOLD); setTextColor(tint)
+            setPadding(0, dp(3), 0, dp(2))
+            setSingleLine()
+        })
+        box.addView(TextView(activity).apply { text = sub; textSize = 11f; setTextColor(inkMuted); setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+        if (fraction != null) {
+            val pct = (fraction.coerceIn(0.0, 1.0) * 100.0).roundToInt().coerceIn(2, 100)
+            val barRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = GradientDrawable().apply { setColor(Color.parseColor("#28FFFFFF")); cornerRadius = dp(3).toFloat() }
+            }
+            val filled = View(activity).apply {
+                background = GradientDrawable().apply { setColor(tint); cornerRadius = dp(3).toFloat() }
+            }
+            barRow.addView(filled, LinearLayout.LayoutParams(0, dp(5), pct.toFloat()))
+            if (pct < 100) barRow.addView(View(activity), LinearLayout.LayoutParams(0, dp(5), (100 - pct).toFloat()))
+            box.addView(barRow, LinearLayout.LayoutParams(MATCH_PARENT, dp(5)).apply { topMargin = dp(7) })
+        }
+        return box
+    }
+
+    private fun rebuildProcessFilters(appCount: Int) {
+        val row = procFilterRow ?: return
+        row.removeAllViews()
+
+        fun addChip(label: String, active: Boolean, tint: Int, onClick: () -> Unit) {
+            val btn = makePillButton(
+                label = label,
+                fill = if (active) Color.argb(44, Color.red(tint), Color.green(tint), Color.blue(tint)) else bgDeep,
+                stroke = if (active) tint else borderSubtle,
+                textColor = if (active) tint else inkSecondary
+            ) { onClick() }
+            btn.textSize = 12.5f
+            btn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply { marginEnd = dp(8) }
+            row.addView(btn)
+        }
+
+        addChip("按 CPU", procSort == "cpu", accentAmber) { procSort = "cpu"; lastProcessRev = 0L; refreshActiveTab(renew = true) }
+        addChip("按内存", procSort == "mem", accentAmber) { procSort = "mem"; lastProcessRev = 0L; refreshActiveTab(renew = true) }
+        addChip("按名称", procSort == "name", accentAmber) { procSort = "name"; lastProcessRev = 0L; refreshActiveTab(renew = true) }
+        addChip(if (procAppsOnly) "仅桌面应用·开" else "仅桌面应用", procAppsOnly, accentSage) {
+            procAppsOnly = !procAppsOnly; lastProcessRev = 0L; refreshActiveTab(renew = true)
+        }
+        addChip(if (showLaunchDrawer) "收起启动($appCount)" else "启动应用($appCount)", showLaunchDrawer, accentAmber) {
+            showLaunchDrawer = !showLaunchDrawer
+            processSnap?.let { rebuildProcessFilters(it.apps.size); rebuildLaunchDrawer(it) }
+        }
+    }
+
+    private fun rebuildLaunchDrawer(snap: ProcessSnapshot) {
+        val slot = procLaunchSlot ?: return
+        slot.removeAllViews()
+        if (!showLaunchDrawer) return
+
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                setColor(bgCard)
+                setStroke(dp(1), borderSubtle)
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        card.addView(TextView(activity).apply { text = "快速启动应用"; textSize = 15f; setTypeface(null, Typeface.BOLD); setTextColor(inkPrimary) })
+        card.addView(TextView(activity).apply { text = "仅启动目标电脑白名单内已安装应用"; textSize = 12f; setTextColor(inkSecondary); setPadding(0, dp(2), 0, dp(8)) })
+
+        if (snap.apps.isEmpty()) {
+            card.addView(TextView(activity).apply { text = "未发现可启动的应用。"; textSize = 13f; setTextColor(inkMuted) })
+        } else {
+            for (app in snap.apps) {
+                val tile = makeActionTile(app.name, app.subtitle) {
+                    runProcessAction("launch", appId = app.id, okToast = "已启动「${app.name}」")
+                }
+                card.addView(tile, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
+        }
+        slot.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+    }
+
+    private fun rebuildProcessRows(snap: ProcessSnapshot) {
+        val slot = procListSlot ?: return
+        slot.removeAllViews()
+        procListHeader?.text = "运行中进程（显示 ${snap.processes.size} / 共 ${snap.metrics.processCount}）"
+
+        if (snap.processes.isEmpty()) {
+            slot.addView(TextView(activity).apply {
+                text = "没有匹配当前条件的进程，可清空搜索词或关闭「仅桌面应用」。"
+                textSize = 13f
+                setTextColor(inkMuted)
+                setPadding(dp(4), dp(10), dp(4), dp(6))
+            })
+            return
+        }
+
+        val canControl = snap.allowRemoteProcess
+        for (proc in snap.processes) {
+            val item = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(bgDeep)
+                    setStroke(dp(1), if (proc.hasWindow) Color.parseColor("#55E99853") else borderSubtle)
+                    cornerRadius = dp(12).toFloat()
+                }
+            }
+            val top = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val left = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val badge = when {
+                proc.hasWindow -> " · 桌面应用"
+                proc.isProtected -> " · 系统保护"
+                else -> ""
+            }
+            left.addView(TextView(activity).apply {
+                text = proc.name
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(inkPrimary)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            left.addView(TextView(activity).apply {
+                text = "PID ${proc.pid} · ${proc.threads} 线程$badge"
+                textSize = 11.5f
+                setTextColor(if (proc.hasWindow) accentAmber else if (proc.isProtected) accentSage else inkMuted)
+            })
+
+            val right = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+            right.addView(TextView(activity).apply {
+                text = String.format("CPU %.1f%%", proc.cpuPct)
+                textSize = 12.5f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(when { proc.cpuPct >= 40 -> dangerCoral; proc.cpuPct >= 10 -> accentAmber; else -> inkSecondary })
+            })
+            right.addView(TextView(activity).apply {
+                text = formatMemory(proc.memMb)
+                textSize = 12f
+                setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
+                setTextColor(inkPrimary)
+            })
+            top.addView(left, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            top.addView(right, WRAP_CONTENT, WRAP_CONTENT)
+            item.addView(top, MATCH_PARENT, WRAP_CONTENT)
+
+            val actions = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (proc.canFocus && canControl) {
+                val focusBtn = makePillButton("置顶", bgCard, borderSubtle, inkPrimary) {
+                    runProcessAction("focus", pid = proc.pid, okToast = "已置顶「${proc.name}」")
+                }
+                focusBtn.textSize = 12.5f
+                focusBtn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply { marginEnd = dp(8) }
+                actions.addView(focusBtn)
+            }
+            if (proc.isProtected) {
+                actions.addView(TextView(activity).apply {
+                    text = "系统关键进程 · 禁止远程结束"
+                    textSize = 11.5f
+                    setTextColor(accentSage)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                })
+            } else if (canControl) {
+                if (proc.hasWindow) {
+                    val closeBtn = makePillButton("温和关闭", bgCard, borderSubtle, inkPrimary) {
+                        runProcessAction("close", pid = proc.pid, okToast = "已温和关闭「${proc.name}」")
+                    }
+                    closeBtn.textSize = 12.5f
+                    closeBtn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply { marginEnd = dp(8) }
+                    actions.addView(closeBtn)
+                }
+                val killBtn = makePillButton("强杀进程", dangerSoft, dangerCoral, Color.parseColor("#FFD6D6")) {
+                    AlertDialog.Builder(activity)
+                        .setTitle("确认强制结束「${proc.name}」？")
+                        .setMessage("进程 PID：${proc.pid}。强杀会立即终止该程序，未保存的数据将会丢失；如仅需正常退出，请优先使用「温和关闭」。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确认强杀") { _, _ ->
+                            runProcessAction("kill", pid = proc.pid, okToast = "已强制结束「${proc.name}」")
+                        }
+                        .show()
+                }
+                killBtn.textSize = 12.5f
+                killBtn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(42))
+                actions.addView(killBtn)
+            }
+            if (actions.childCount > 0) {
+                item.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
+            slot.addView(item, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun runProcessAction(action: String, pid: Int = 0, appId: String = "", okToast: String) {
+        SyncEngine.sendProcessAction(targetId, action, pid = pid, appId = appId) { next ->
+            main.post {
+                if (!showing) return@post
+                if (activeTab == "processes") {
+                    processSnap = next
+                    lastProcessRev = next.rev
+                    renderProcessesTab(next)
+                }
+                Toast.makeText(activity, if (next.ok) okToast else next.error, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun makeBannerView(text: String, warning: Boolean): TextView = TextView(activity).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(if (warning) Color.parseColor("#FFD6D6") else inkSecondary)
+        setPadding(dp(14), dp(11), dp(14), dp(11))
+        background = GradientDrawable().apply {
+            setColor(if (warning) dangerSoft else bgCard)
+            setStroke(dp(1), if (warning) dangerCoral else borderSubtle)
+            cornerRadius = dp(13).toFloat()
+        }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
+    }
+
+    private fun formatMemory(mb: Double): String = if (mb >= 1024.0) String.format("%.2f GB", mb / 1024.0) else String.format("%.0f MB", mb)
+    private fun formatRate(kbps: Double): String = if (kbps >= 1024.0) String.format("%.1f MB/s", kbps / 1024.0) else String.format("%.0f KB/s", kbps)
 
     private fun makeVolumeSeek(initial: Double, onChange: (Double, Boolean) -> Unit): SeekBar {
         return SeekBar(activity).apply {

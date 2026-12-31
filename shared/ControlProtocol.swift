@@ -84,6 +84,58 @@ struct DisplayPowerActionRequest: Codable {
     var delaySec: Int = 5
 }
 
+struct SystemMetrics: Codable, Equatable {
+    var cpuPct: Double = 0
+    var memUsedMb: Int64 = 0
+    var memTotalMb: Int64 = 0
+    var netRxKbps: Double = 0
+    var netTxKbps: Double = 0
+    var diskReadKbps: Double = 0
+    var diskWriteKbps: Double = 0
+    var processCount: Int = 0
+    var uptimeSec: Int64 = 0
+}
+
+struct ProcessItem: Codable, Identifiable, Equatable {
+    var pid: Int = 0
+    var name: String = ""
+    var cpuPct: Double = 0
+    var memMb: Double = 0
+    var threads: Int = 0
+    var hasWindow: Bool = false
+    var isProtected: Bool = false
+    var canFocus: Bool = false
+    var path: String = ""
+
+    var id: Int { pid }
+}
+
+struct LaunchableApp: Codable, Identifiable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var subtitle: String = ""
+}
+
+struct ProcessSnapshot: Codable, Equatable {
+    var ok: Bool = true
+    var error: String = ""
+    var supported: Bool = true
+    var allowRemoteProcess: Bool = true
+    var rev: Int64 = 0
+    var unchanged: Bool = false
+    var metrics: SystemMetrics = SystemMetrics()
+    var processes: [ProcessItem] = []
+    var apps: [LaunchableApp] = []
+    var note: String = ""
+    var updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct ProcessActionRequest: Codable {
+    var action: String
+    var pid: Int = 0
+    var appId: String = ""
+}
+
 enum LanGuard {
     static func isPrivateLanAddress(_ rawIp: String) -> Bool {
         var ip = rawIp.trimmingCharacters(in: .whitespacesAndNewlines)

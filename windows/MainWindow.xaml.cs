@@ -179,6 +179,7 @@ public partial class MainWindow : Window
         DeviceNameBox.Text = _engine.DeviceName;
         AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
         AllowRemotePowerCheck.IsChecked = _engine.AllowRemotePower;
+        AllowRemoteProcessCheck.IsChecked = _engine.AllowRemoteProcess;
         if (!minimized || _tray == null) Show();
     }
 
@@ -414,7 +415,7 @@ public partial class MainWindow : Window
     private void ShowScenes(object sender, RoutedEventArgs e) => ShowPanel(ScenePanel, "风景与声景");
     private void OpenControlHub(object sender, RoutedEventArgs e) => OpenControlHubFor(_selectedId);
 
-    internal void OpenControlHubFor(string? targetDeviceId = null)
+    internal void OpenControlHubFor(string? targetDeviceId = null, string? tab = null)
     {
         if (_mini) ToggleMini(this, new RoutedEventArgs());
         if (_focus) ToggleFocus(this, new RoutedEventArgs());
@@ -425,7 +426,7 @@ public partial class MainWindow : Window
             HubHost.Content = _hub;
         }
         HubHost.Visibility = Visibility.Visible;
-        _hub.Open(targetDeviceId ?? _selectedId);
+        _hub.Open(targetDeviceId ?? _selectedId, tab);
         SyncMotion();
     }
 
@@ -642,6 +643,14 @@ public partial class MainWindow : Window
         var ok = _engine.SaveAllowRemotePower(allowed);
         AllowRemotePowerCheck.IsChecked = _engine.AllowRemotePower;
         SettingsStatus.Text = ok ? (allowed ? "已允许远程控制睡眠/重启/关机" : "已禁止远程控制睡眠/重启/关机") : "无法保存权限设置";
+    }
+
+    private void ToggleRemoteProcess(object sender, RoutedEventArgs e)
+    {
+        var allowed = AllowRemoteProcessCheck.IsChecked == true;
+        var ok = _engine.SaveAllowRemoteProcess(allowed);
+        AllowRemoteProcessCheck.IsChecked = _engine.AllowRemoteProcess;
+        SettingsStatus.Text = ok ? (allowed ? "已允许远程结束进程与启动应用" : "已禁止远程结束进程与启动应用") : "无法保存权限设置";
     }
 
     private async void ConnectIp(object sender, RoutedEventArgs e)
