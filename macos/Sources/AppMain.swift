@@ -144,12 +144,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func quitApp() {
-        engineRef?.stop()
-        NSApp.terminate(nil)
+        Task { @MainActor [weak self] in
+            self?.engineRef?.stop()
+            NSApp.terminate(nil)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        engineRef?.stop()
+        MainActor.assumeIsolated {
+            engineRef?.stop()
+        }
     }
 }
 

@@ -454,10 +454,11 @@ public sealed class WindowsDisplayPowerService : IDisposable
             if (_disposed) return;
             _disposed = true;
             CancelPendingPowerLocked();
-        if (_keepAwake)
-            SetKeepAwakeLocked(false);
-        else
-            ReleasePowerRequestLocked();
+            if (_keepAwake)
+                SetKeepAwakeLocked(false);
+            else
+                ReleasePowerRequestLocked();
+        }
     }
 
     private const uint POWER_REQUEST_CONTEXT_VERSION = 0;
