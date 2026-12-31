@@ -19,11 +19,12 @@ final class SyncEngine: ObservableObject {
     @Published var autoStartEnabled: Bool = AutoStartManager.isEnabled()
     @Published var allowRemotePower: Bool = true
     @Published var allowRemoteProcess: Bool = true
+    @Published var allowRemoteScreen: Bool = true
     @Published var autoClipboardSync: Bool = false
     @Published var uiTick: Int64 = nowMillis()
 
     let deviceId: String
-    static let localCapabilities: [String] = ["media", "audio", "display", "power", "processes", "tools"]
+    static let localCapabilities: [String] = ["media", "audio", "display", "power", "processes", "tools", "screen"]
 
     private var localSubnet: String = ""
     private var resolvedRealSSID: String = ""
@@ -36,6 +37,7 @@ final class SyncEngine: ObservableObject {
     private let displayPowerController = MacDisplayPowerController()
     private let processService = MacProcessTelemetryService()
     nonisolated let toolsService = MacToolsService()
+    private let screenHost = MacScreenStreamHost()
     // Keep blocking UDP recvfrom isolated from NWListener HTTP server and utility network sends.
     private let udpRecvQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.macudprecv", qos: .utility)
     private let httpQueue = DispatchQueue(label: "com.liangyu.lanmediacontroller.machttp", qos: .userInitiated)
@@ -101,6 +103,10 @@ final class SyncEngine: ObservableObject {
         self.allowRemoteProcess = remoteProcess
         self.processService.allowRemoteProcess = remoteProcess
 
+        let remoteScreen = defaults.object(forKey: "lmc_v4_allow_remote_screen") as? Bool ?? true
+        self.allowRemoteScreen = remoteScreen
+        self.screenHost.allowRemoteScreen = remoteScreen
+
         let autoClip = defaults.object(forKey: "lmc_v4_auto_clipboard_sync") as? Bool ?? false
         self.autoClipboardSync = autoClip
         self.toolsService.setAutoClipboardSync(autoClip)
@@ -128,6 +134,7 @@ final class SyncEngine: ObservableObject {
         refreshNetworkInfo()
         startUDP()
         startHTTPServer(startingPort: Int(Self.defaultPort))
+        screenHost.start(startingPort: ScreenStreamConst.defaultStreamPort)
 
         mediaController.onStateChanged = { [weak self] primary, sources in
             Task { @MainActor [weak self] in
@@ -172,6 +179,7 @@ final class SyncEngine: ObservableObject {
     func stop() {
         heartbeatTimer?.invalidate()
         uiTickerTimer?.invalidate()
+        screenHost.stop()
         toolsService.setAutoClipboardSync(false)
         processService.setLeaseActive(false)
         displayPowerController.stop()
@@ -194,6 +202,20 @@ final class SyncEngine: ObservableObject {
         allowRemoteProcess = allowed
         processService.allowRemoteProcess = allowed
         UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_process")
+    }
+
+    func setAllowRemoteScreen(_ allowed: Bool) {
+        allowRemoteScreen = allowed
+        screenHost.allowRemoteScreen = allowed
+        UserDefaults.standard.set(allowed, forKey: "lmc_v4_allow_remote_screen")
+    }
+
+    func resolveStreamEndpoint(targetDeviceId: String) -> (ip: String, port: Int)? {
+        if targetDeviceId == deviceId {
+            return ("127.0.0.1", Int(screenHost.actualPort))
+        }
+        guard let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return nil }
+        return (peer.ip, peer.streamPort > 0 ? peer.streamPort : Int(ScreenStreamConst.defaultStreamPort))
     }
 
     func setAutoClipboardSync(_ enabled: Bool) {
@@ -356,6 +378,7 @@ final class SyncEngine: ObservableObject {
             ip: localIP,
             subnet: localSubnet,
             port: httpPort,
+            streamPort: Int(screenHost.actualPort),
             ts: nowMillis(),
             capabilities: Self.localCapabilities,
             player: localPlayer,
@@ -1203,6 +1226,7 @@ final class SyncEngine: ObservableObject {
                 ip: effIP.isEmpty ? existing.ip : effIP,
                 subnet: pkt.subnet,
                 port: effPort,
+                streamPort: pkt.streamPort ?? existing.streamPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
                 protocolRev: pkt.protocolRev ?? 3,
@@ -1223,6 +1247,7 @@ final class SyncEngine: ObservableObject {
                 ip: effIP,
                 subnet: pkt.subnet,
                 port: effPort,
+                streamPort: pkt.streamPort ?? Int(ScreenStreamConst.defaultStreamPort),
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
                 protocolRev: pkt.protocolRev ?? 3,

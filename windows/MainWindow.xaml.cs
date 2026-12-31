@@ -180,6 +180,7 @@ public partial class MainWindow : Window
         AutoStartCheck.IsChecked = AutoStartManager.IsEnabled();
         AllowRemotePowerCheck.IsChecked = _engine.AllowRemotePower;
         AllowRemoteProcessCheck.IsChecked = _engine.AllowRemoteProcess;
+        AllowRemoteScreenCheck.IsChecked = _engine.AllowRemoteScreen;
         AutoClipboardSyncCheck.IsChecked = _engine.AutoClipboardSync;
         if (!minimized || _tray == null) Show();
     }
@@ -652,6 +653,14 @@ public partial class MainWindow : Window
         var ok = _engine.SaveAllowRemoteProcess(allowed);
         AllowRemoteProcessCheck.IsChecked = _engine.AllowRemoteProcess;
         SettingsStatus.Text = ok ? (allowed ? "已允许远程结束进程与启动应用" : "已禁止远程结束进程与启动应用") : "无法保存权限设置";
+    }
+
+    private void ToggleRemoteScreen(object sender, RoutedEventArgs e)
+    {
+        var allowed = AllowRemoteScreenCheck.IsChecked == true;
+        var ok = _engine.SaveAllowRemoteScreen(allowed);
+        AllowRemoteScreenCheck.IsChecked = _engine.AllowRemoteScreen;
+        SettingsStatus.Text = ok ? (allowed ? "已允许远程观看屏幕与键鼠操控" : "已禁止远程观看屏幕并断开当前连接") : "无法保存权限设置";
     }
 
     private void ToggleAutoClipboardSync(object sender, RoutedEventArgs e)

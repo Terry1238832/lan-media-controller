@@ -47,12 +47,12 @@ jobs:
 
           swiftc -O -parse-as-library -swift-version 5 \
             -sdk "$SDK_PATH" -target arm64-apple-macos13.0 \
-            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ApplicationServices \
             "${SWIFT_FILES[@]}" -o build/macos/LanMediaController-arm64
 
           swiftc -O -parse-as-library -swift-version 5 \
             -sdk "$SDK_PATH" -target x86_64-apple-macos13.0 \
-            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ApplicationServices \
             "${SWIFT_FILES[@]}" -o build/macos/LanMediaController-x86_64
 
           lipo -create \
@@ -100,20 +100,20 @@ jobs:
             -volname "LanMediaController" \
             -srcfolder build/dmg_stage \
             -ov -format UDZO \
-            dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
+            dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
 
           for i in 1 2 3; do
-            hdiutil verify dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg && break
+            hdiutil verify dist/LanMediaController-v5.0.0-rc.1-macOS.dmg && break
             if [ "$i" -eq 3 ]; then exit 1; fi
             sleep 3
           done
-          ls -lh dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
+          ls -lh dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: dist/LanMediaController-v5.0.0-alpha.3-macOS.dmg
+          path: dist/LanMediaController-v5.0.0-rc.1-macOS.dmg
 
       - name: Render native macOS preview
         if: inputs.previews
@@ -122,7 +122,7 @@ jobs:
           set -euo pipefail
           app=build/macos/LanMediaController.app
           swiftc -D ISLE_PREVIEW -parse-as-library -swift-version 5 \
-            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics \
+            -framework SwiftUI -framework AppKit -framework CoreWLAN -framework Network -framework CryptoKit -framework Foundation -framework CoreAudio -framework IOKit -framework CoreGraphics -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ApplicationServices \
             macos/Sources/*.swift shared/*.swift \
             -o "$app/Contents/MacOS/LanMediaController"
           codesign --force --deep --sign - "$app"
@@ -168,7 +168,7 @@ jobs:
           for f in Scenes/{Amber,Blue,Polar}.jpg Isle/{Amber,Blue,Polar}.{png,m4a} Isle/Sail.png; do
             test -s "Payload/LanMediaController.app/$f"
           done
-          zip -qry dist/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa Payload
+          zip -qry dist/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa Payload
           unzip -tq dist/*.ipa
 
       - uses: actions/upload-artifact@v4
@@ -223,14 +223,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             -o build/win
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe -Force
-          Get-ChildItem dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe
+          Copy-Item build/win/LanMediaController.exe dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe -Force
+          Get-ChildItem dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe
+          path: dist/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe
 
   build-android:
     name: Build Native Android Kotlin .apk
@@ -255,7 +255,7 @@ jobs:
           set -euo pipefail
           gradle -p android assembleRelease --no-daemon
           mkdir -p dist
-          apk=dist/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk
+          apk=dist/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           for file in {Amber,Polar,Blue}.{jpg,png,m4a} Sail.png; do
             unzip -tq "$apk" "assets/$file"
@@ -292,7 +292,7 @@ jobs:
           path: checks/
 
   publish-release:
-    name: Publish GitHub Pre-release v5.0.0-alpha.3
+    name: Publish GitHub Pre-release v5.0.0-rc.1
     needs: [build-macos, build-ios, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -302,49 +302,51 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create or update Pre-release v5.0.0-alpha.3
+      - name: Create or update Pre-release v5.0.0-rc.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ls -lh release-assets/
-          TAG="v5.0.0-alpha.3"
+          TAG="v5.0.0-rc.1"
           cat <<'EOF' > /tmp/release_notes.md
-          ## 声屿 Sound Isle v5.0.0-alpha.3（Phase 3：跨端效率工具 + Phase 1/2 全面复审加固）
+          ## 声屿 Sound Isle v5.0.0-rc.1（完整版候选：六大模块全端收官 · 实时远程桌面与键鼠操控）
 
-          在 Phase 1（聚合中控台 + 桌面快捷小窗 + 音频混音 + 屏幕电源）与 Phase 2（按需增量任务管理器）基础上，新增 **Phase 3 跨端效率工具** 并完成前两阶段全面深度复审与优化：
+          至此，**Sound Isle 5.0 跨端超低占用聚合中控台** 四阶段全部模块已完整落地并在 Windows / macOS / iOS / Android 四端统一发布：
 
-          ### Phase 3 新增能力
-          - **跨端剪贴板快传与防回环同步**：支持四端一键推送/拉取与快捷文本写入；Windows 采用事件驱动 `AddClipboardFormatListener`（默认关闭、零轮询）、macOS 采用轻量 `changeCount` 整数检测，通过 **SHA-256 防回环校验** 彻底杜绝设备间来回互推死循环；
-          - **64 KB 零内存暴涨流式传文件**：Windows / macOS 服务端按原始字节边界解析 HTTP 头并直接 64 KB 分块写入 `Downloads/SoundIsle/*.part`，实时计算 **SHA-256 完整性校验**，校验失败自动清理临时文件并防路径穿越；四端均支持直接选文件流式发送（最高单文件 4 GB）；
-          - **远程推网址到目标浏览器**：严格限制仅放行 `http://` 与 `https://` 协议，支持一键读取本机剪贴板链接在目标电脑默认浏览器打开；
-          - **本机白名单快捷指令**：内置打开接收文件夹、显示桌面、清空剪贴板、系统声音/显示/网络设置等本机预设动作，严禁远程任意 Shell 指令。
+          ### Phase 4 新增：按需实时远程桌面与键鼠操控（TCP `53319`）
+          - **12 字节紧凑二进制流协议（`TCP_NODELAY`）**：支持 `HELLO_CONFIG`、`VIDEO_FRAME`、`INPUT_MOUSE`、`INPUT_KEY`、`INPUT_TEXT`、`KEEPALIVE_ACK`、`RECONFIG` 与 `HOST_STATUS`，严格校验私网来源、客户端校验头及本机「允许远程控屏」总开关；
+          - **极致节能与 3.5 秒 ACK 熔断**：未连接时零采集缓冲、零编码线程；Windows 采用脏区哈希自适应退避（静止桌面自动降至 0 fps 发送、0 KB/s 带宽），macOS 采用 `ScreenCaptureKit` 仅变更帧回调 + Metal `CIContext` 硬件编码；客户端切离标签、关闭窗口或断网 3.5 秒未回传 ACK 即刻强制销毁采集管线；
+          - **精准多屏与跨端键鼠/中文注入**：Windows `SendInput` 映射虚拟桌面全坐标系，macOS `CGEvent` 精确映射 `CGDisplayBounds`；内置语义快捷键自动适配（如「复制 / 粘贴 / 切窗口」自动翻译为 Windows `Ctrl` 与 macOS `Cmd`），并完整支持中文与 Emoji Unicode 注入；
+          - **四端控屏交互体验**：支持多屏实时切换、`流畅 960p` / `均衡 1280p` / `清晰 1600p` 实时换档；手机端提供**触控板模式**（滑动移指针不遮挡、轻点左键）与**直触模式**双切换、独立鼠标辅助栏（单击/双击/右键/上下滚轮）、快捷按键条与中文输入框；macOS 设置内置一键直达「屏幕录制」与「辅助功能」权限引导。
 
-          ### Phase 1 & Phase 2 深度复审修复
-          - **Windows 防休眠跨线程修复**：将 `SetThreadExecutionState` 升级为进程级 `PowerCreateRequest` / `PowerSetRequest` / `PowerClearRequest`，消除 ThreadPool 切换线程导致关闭防休眠不彻底的隐患；
-          - **Windows 中控台窄屏自适应与滚动条美化**：音频输出设备与可启动应用改为响应式两列网格、顶部标签栏支持横向滚动避免窄屏裁切，主内容区换装纤细半透明圆角暗色滚动条；
-          - **macOS 性能与退出清理**：为 AppleScript 播放器独立音量增加 6 秒缓存降低重复进程开销、修正管道读取顺序，并在 `applicationWillTerminate` 显式调用 `engine.stop()` 释放 `IOPMAssertion` 与所有采样器；
-          - **任务管理操作后保留筛选**：关闭/强杀/启动应用后自动按当前搜索关键词与排序方式刷新列表，不再闪烁回未筛选列表；
-          - **Android 协议解析补全**：补全 `protocolRev` 与 `capabilities` 解析及大体积 JSON / 流式文件上传能力。
+          ### 全版本 5.0 核心能力总览
+          1. **多音源媒体控台 & 声屿 4.0 全景海岸**（打开中控台自动挂起海岸渲染）
+          2. **桌面快捷浮窗**：macOS 顶部菜单栏左键 `NSPopover` 小窗 / Windows 右下角托盘左键快捷小窗
+          3. **音频中控与分应用混音**：主音量、静音、输出设备切换与独立应用音量滑块
+          4. **按需增量任务管理器**：零子进程原生监控（CPU/RAM/网络/磁盘）、免失焦搜索、二次确认强杀与白名单应用启动
+          5. **屏幕亮度与安全电源**：内置/DDC 亮度、息屏唤醒、进程级防休眠、锁屏与 5 秒可撤回关机/重启
+          6. **跨端效率工具**：SHA-256 防回环剪贴板同步、64KB 零内存暴涨流式传文件、安全推网址与白名单快捷指令
+          7. **实时远程桌面与键鼠操控**：按需 TCP `53319` 二进制流 + 静止 0 fps 节能 + 3.5s ACK 熔断
           EOF
           sed -i 's/^          //' /tmp/release_notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-alpha.3 (Phase 3：效率工具 + Phase 1/2 复审加固)" --notes-file /tmp/release_notes.md --prerelease
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "v5.0.0-rc.1 (声屿 5.0 聚合中控全功能候选版)" --notes-file /tmp/release_notes.md --prerelease
             gh release upload "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.3-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-rc.1-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk \
               --repo "${{ github.repository }}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/LanMediaController-v5.0.0-alpha.3-Windows-Portable.exe \
-              release-assets/LanMediaController-v5.0.0-alpha.3-macOS.dmg \
-              release-assets/LanMediaController-v5.0.0-alpha.3-iOS-Unsigned.ipa \
-              release-assets/LanMediaController-v5.0.0-alpha.3-Android-Unsigned.apk \
+              release-assets/LanMediaController-v5.0.0-rc.1-Windows-Portable.exe \
+              release-assets/LanMediaController-v5.0.0-rc.1-macOS.dmg \
+              release-assets/LanMediaController-v5.0.0-rc.1-iOS-Unsigned.ipa \
+              release-assets/LanMediaController-v5.0.0-rc.1-Android-Unsigned.apk \
               --repo "${{ github.repository }}" \
-              --title "v5.0.0-alpha.3 (Phase 3：效率工具 + Phase 1/2 复审加固)" \
+              --title "v5.0.0-rc.1 (声屿 5.0 聚合中控全功能候选版)" \
               --notes-file /tmp/release_notes.md \
               --prerelease
           fi

@@ -14,6 +14,7 @@
 		A1000005 /* Coast.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000006; };
 		A1000008 /* ControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000009; };
 		A1000009 /* ControlHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000011; };
+		A100000A /* ScreenStreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000012; };
 		A1000006 /* Isle in Resources */ = {isa = PBXBuildFile; fileRef = A2000007; };
 		A1000007 /* Scenes in Resources */ = {isa = PBXBuildFile; fileRef = A2000008; };
 		B1000001 /* ScenePickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001; };
@@ -39,6 +40,7 @@
 		A2000006 /* Coast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/Coast.swift"; sourceTree = SOURCE_ROOT; };
 		A2000009 /* ControlProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/ControlProtocol.swift"; sourceTree = SOURCE_ROOT; };
 		A2000011 /* ControlHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/ControlHub.swift"; sourceTree = SOURCE_ROOT; };
+		A2000012 /* ScreenStreamClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../shared/ScreenStreamClient.swift"; sourceTree = SOURCE_ROOT; };
 		A2000007 /* Isle */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../shared/Isle"; sourceTree = SOURCE_ROOT; };
 		A2000008 /* Scenes */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../windows/Scenes"; sourceTree = SOURCE_ROOT; };
 		B2000001 /* ScenePickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IsleUITests/ScenePickerTests.swift; sourceTree = SOURCE_ROOT; };
@@ -74,6 +76,7 @@
 				A2000006 /* Coast.swift */,
 				A2000009 /* ControlProtocol.swift */,
 				A2000011 /* ControlHub.swift */,
+				A2000012 /* ScreenStreamClient.swift */,
 				A2000007 /* Isle */,
 				A2000008 /* Scenes */,
 				A2000003 /* Assets.xcassets */,
@@ -182,6 +185,7 @@
 				A1000005 /* Coast.swift in Sources */,
 				A1000008 /* ControlProtocol.swift in Sources */,
 				A1000009 /* ControlHub.swift in Sources */,
+				A100000A /* ScreenStreamClient.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

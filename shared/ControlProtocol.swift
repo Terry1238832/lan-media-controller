@@ -202,6 +202,149 @@ struct ToolActionResult: Codable, Equatable {
     var sizeBytes: Int64 = 0
 }
 
+// MARK: - Phase 4 Binary TCP 53319 Remote Desktop Protocol
+
+enum ScreenStreamConst {
+    static let defaultStreamPort: UInt16 = 53319
+    static let magic0: UInt8 = 0x4C
+    static let magic1: UInt8 = 0x4D
+    static let headerSize = 12
+    static let videoMetaSize = 8
+    static let maxPayloadBytes = 16 * 1024 * 1024
+    static let ackTimeoutMs: Int64 = 3500
+
+    static let flagKeyframe: UInt8 = 0x01
+    static let flagCodecJpeg: UInt8 = 0x10
+
+    static let typeHelloConfig: UInt8 = 0x01
+    static let typeVideoFrame: UInt8 = 0x02
+    static let typeInputMouse: UInt8 = 0x03
+    static let typeInputKey: UInt8 = 0x04
+    static let typeInputText: UInt8 = 0x05
+    static let typeKeepAliveAck: UInt8 = 0x06
+    static let typeReconfig: UInt8 = 0x07
+    static let typeHostStatus: UInt8 = 0x08
+
+    static let mouseMove: UInt8 = 0
+    static let mouseLeftDown: UInt8 = 1
+    static let mouseLeftUp: UInt8 = 2
+    static let mouseRightDown: UInt8 = 3
+    static let mouseRightUp: UInt8 = 4
+    static let mouseMiddleDown: UInt8 = 5
+    static let mouseMiddleUp: UInt8 = 6
+    static let mouseWheel: UInt8 = 7
+    static let mouseDoubleClick: UInt8 = 8
+
+    static let keyDown: UInt8 = 0
+    static let keyUp: UInt8 = 1
+    static let keyTap: UInt8 = 2
+
+    static let modCtrl: UInt8 = 1
+    static let modShift: UInt8 = 2
+    static let modAlt: UInt8 = 4
+    static let modMeta: UInt8 = 8
+
+    static let keyEscape: UInt16 = 1
+    static let keyReturn: UInt16 = 2
+    static let keyTab: UInt16 = 3
+    static let keyBackspace: UInt16 = 4
+    static let keyDelete: UInt16 = 5
+    static let keySpace: UInt16 = 6
+    static let keyLeft: UInt16 = 10
+    static let keyRight: UInt16 = 11
+    static let keyUpKey: UInt16 = 12
+    static let keyDownKey: UInt16 = 13
+    static let keyHome: UInt16 = 14
+    static let keyEnd: UInt16 = 15
+    static let keyPageUp: UInt16 = 16
+    static let keyPageDown: UInt16 = 17
+    static let keyCopy: UInt16 = 100
+    static let keyPaste: UInt16 = 101
+    static let keyUndo: UInt16 = 102
+    static let keySelectAll: UInt16 = 103
+    static let keyTaskSwitch: UInt16 = 104
+    static let keyShowDesktop: UInt16 = 105
+    static let keySearch: UInt16 = 106
+    static let keyCloseWindow: UInt16 = 107
+
+    static func encodeFrame(type: UInt8, flags: UInt8 = 0, seq: UInt32 = 0, payload: Data = Data()) -> Data {
+        var out = Data(capacity: headerSize + payload.count)
+        out.append(magic0)
+        out.append(magic1)
+        out.append(type)
+        out.append(flags)
+        var s = seq.bigEndian
+        var l = UInt32(payload.count).bigEndian
+        withUnsafeBytes(of: &s) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &l) { out.append(contentsOf: $0) }
+        if !payload.isEmpty { out.append(payload) }
+        return out
+    }
+
+    static func encodeMouse(eventType: UInt8, normX: Double, normY: Double, wheelDelta: Int16 = 0, wheelHDelta: Int16 = 0, displayIndex: UInt8 = 0, buttons: UInt8 = 0) -> Data {
+        var out = Data(capacity: 12)
+        out.append(eventType)
+        out.append(buttons)
+        var ux = UInt16(max(0, min(65535, Int((normX * 65535.0).rounded())))).bigEndian
+        var uy = UInt16(max(0, min(65535, Int((normY * 65535.0).rounded())))).bigEndian
+        var wd = wheelDelta.bigEndian
+        var whd = wheelHDelta.bigEndian
+        withUnsafeBytes(of: &ux) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &uy) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &wd) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &whd) { out.append(contentsOf: $0) }
+        out.append(displayIndex)
+        out.append(0)
+        return out
+    }
+
+    static func encodeKey(eventType: UInt8, modifiers: UInt8, canonicalKey: UInt16) -> Data {
+        var out = Data(capacity: 6)
+        out.append(eventType)
+        out.append(modifiers)
+        var k = canonicalKey.bigEndian
+        withUnsafeBytes(of: &k) { out.append(contentsOf: $0) }
+        out.append(0)
+        out.append(0)
+        return out
+    }
+
+    static func encodeKeepAlive(lastSeq: UInt32) -> Data {
+        var s = lastSeq.bigEndian
+        return Data(bytes: &s, count: 4)
+    }
+}
+
+struct ScreenHelloConfig: Codable {
+    var client: String = ControlProtocol.clientHeaderValue
+    var displayIndex: Int = 0
+    var maxWidth: Int = 1280
+    var maxFps: Int = 24
+    var quality: Int = 72
+    var codec: String = "auto"
+}
+
+struct ScreenDisplayDescriptor: Codable, Identifiable, Equatable {
+    var index: Int = 0
+    var name: String = ""
+    var width: Int = 0
+    var height: Int = 0
+    var isPrimary: Bool = false
+
+    var id: Int { index }
+}
+
+struct ScreenHostStatus: Codable, Equatable {
+    var ok: Bool = true
+    var error: String = ""
+    var hostPlatform: String = "macos"
+    var codec: String = "jpeg"
+    var inputAllowed: Bool = true
+    var activeDisplayIndex: Int = 0
+    var displays: [ScreenDisplayDescriptor] = []
+    var note: String = ""
+}
+
 enum LanGuard {
     static func isPrivateLanAddress(_ rawIp: String) -> Bool {
         var ip = rawIp.trimmingCharacters(in: .whitespacesAndNewlines)

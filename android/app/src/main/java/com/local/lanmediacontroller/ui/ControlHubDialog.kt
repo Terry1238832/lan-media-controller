@@ -19,6 +19,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -73,6 +74,23 @@ class ControlHubDialog(
     private var toolsFileStatus: TextView? = null
     private var toolsRecentSlot: LinearLayout? = null
     private var toolsActionsSlot: LinearLayout? = null
+
+    private var screenClient: ScreenStreamClient? = null
+    private var screenRoot: LinearLayout? = null
+    private var screenBannerSlot: LinearLayout? = null
+    private var screenControlRow: LinearLayout? = null
+    private var screenStatsText: TextView? = null
+    private var screenImageView: ImageView? = null
+    private var screenPlaceholder: TextView? = null
+    private var screenTextInput: EditText? = null
+    private var screenHostStatus: ScreenHostStatus? = null
+    private var screenPresetIdx: Int = 1
+    private var screenDisplayIdx: Int = 0
+    private var screenTrackpadMode: Boolean = true
+    private var cursorNormX: Double = 0.5
+    private var cursorNormY: Double = 0.5
+    private var screenLastError: String = ""
+    private var lastTouchMoveMs: Long = 0L
 
     private val searchDebounce = Runnable {
         if (!showing || activeTab != "processes") return@Runnable
@@ -140,6 +158,9 @@ class ControlHubDialog(
             main.removeCallbacks(searchDebounce)
             procRoot = null
             toolsRoot = null
+            screenRoot = null
+            screenClient?.disconnect(silent = true)
+            screenClient = null
             SyncEngine.releaseLease(targetId)
             onDismissed()
         }
@@ -204,9 +225,13 @@ class ControlHubDialog(
         }
         root.addView(devScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
 
-        // Tabs
+        // Tabs (horizontally scrollable so all 5 clear 4-char labels fit cleanly without truncation)
         tabBar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(tabBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        val tabScroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabBar)
+        }
+        root.addView(tabScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
 
         // Scrollable body
         bodyStack = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -271,6 +296,10 @@ class ControlHubDialog(
                 lastProcessRev = 0L
                 procRoot = null
                 toolsRoot = null
+                screenRoot = null
+                screenLastError = ""
+                screenHostStatus = null
+                screenClient?.disconnect(silent = true)
                 SyncEngine.releaseLease(prev)
                 rebuildDevices()
                 renderLoading()
@@ -286,10 +315,11 @@ class ControlHubDialog(
 
     private fun rebuildTabs() {
         tabBar.removeAllViews()
-        addTab("audio", "音频", addGap = true)
-        addTab("processes", "任务", addGap = true)
-        addTab("display", "屏电", addGap = true)
-        addTab("tools", "工具", addGap = false)
+        addTab("audio", "音频混音", addGap = true)
+        addTab("processes", "任务管理", addGap = true)
+        addTab("display", "屏幕电源", addGap = true)
+        addTab("screen", "远程桌面", addGap = true)
+        addTab("tools", "效率工具", addGap = false)
     }
 
     private fun addTab(id: String, title: String, addGap: Boolean) {
@@ -301,16 +331,22 @@ class ControlHubDialog(
             textColor = if (active) accentAmber else inkSecondary
         ) {
             if (activeTab == id) return@makePillButton
+            if (activeTab == "screen") screenClient?.disconnect(silent = true)
             activeTab = id
             lastProcessRev = 0L
             procRoot = null
             toolsRoot = null
+            screenRoot = null
             rebuildTabs()
-            renderLoading()
-            refreshActiveTab(renew = true)
+            if (id == "screen") {
+                renderScreenTab()
+            } else {
+                renderLoading()
+                refreshActiveTab(renew = true)
+            }
         }
-        btn.layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-            if (addGap) marginEnd = dp(6)
+        btn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(46)).apply {
+            if (addGap) marginEnd = dp(8)
         }
         tabBar.addView(btn)
     }
@@ -329,6 +365,10 @@ class ControlHubDialog(
         if (!showing) return
         val tid = targetId
         val tab = activeTab
+        if (tab == "screen") {
+            renderScreenTab()
+            return
+        }
         if (renew) SyncEngine.renewLease(tid, listOf(tab))
         if (System.currentTimeMillis() < sliderLockUntilMs) return
 
@@ -446,6 +486,7 @@ class ControlHubDialog(
     private fun renderAudioTab(snap: AudioSnapshot) {
         procRoot = null
         toolsRoot = null
+        screenRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -577,6 +618,7 @@ class ControlHubDialog(
     private fun renderDisplayTab(snap: DisplayPowerSnapshot) {
         procRoot = null
         toolsRoot = null
+        screenRoot = null
         bodyStack.removeAllViews()
         if (!snap.supported) {
             addBanner(if (snap.error.isNotEmpty()) snap.error else snap.note, !snap.ok)
@@ -731,6 +773,7 @@ class ControlHubDialog(
 
     private fun renderProcessesTab(snap: ProcessSnapshot) {
         toolsRoot = null
+        screenRoot = null
         if (!snap.supported) {
             procRoot = null
             bodyStack.removeAllViews()
@@ -1150,6 +1193,7 @@ class ControlHubDialog(
 
     private fun renderToolsTab(snap: ToolsSnapshot) {
         procRoot = null
+        screenRoot = null
         if (!snap.supported) {
             toolsRoot = null
             bodyStack.removeAllViews()
@@ -1361,6 +1405,318 @@ class ControlHubDialog(
         actCard.addView(toolsActionsSlot, MATCH_PARENT, WRAP_CONTENT)
 
         return root
+    }
+
+    // ==================== Phase 4 Remote Desktop Tab (On-Demand TCP 53319 + Trackpad / Direct Touch) ====================
+
+    private fun currentScreenPreset(): Triple<Int, Int, Int> = when (screenPresetIdx) {
+        0 -> Triple(960, 15, 62)
+        2 -> Triple(1600, 30, 80)
+        else -> Triple(1280, 24, 72)
+    }
+
+    private fun renderScreenTab() {
+        procRoot = null
+        toolsRoot = null
+        if (targetId == SyncEngine.deviceId) {
+            screenRoot = null
+            bodyStack.removeAllViews()
+            addBanner("Android 手机端作为远程桌面遥控端；请切换到局域网 Windows 或 Mac 电脑即可开启实时看屏与触控操控。", false)
+            return
+        }
+
+        if (screenRoot == null) {
+            bodyStack.removeAllViews()
+            val root = buildScreenTabShell()
+            screenRoot = root
+            bodyStack.addView(root, MATCH_PARENT, WRAP_CONTENT)
+        }
+        updateScreenControls()
+    }
+
+    private fun ensureScreenClient(): ScreenStreamClient {
+        screenClient?.let { return it }
+        val c = ScreenStreamClient(
+            onFrame = { bmp, _, _, stats ->
+                main.post {
+                    if (!showing || activeTab != "screen") return@post
+                    screenImageView?.setImageBitmap(bmp)
+                    screenPlaceholder?.visibility = View.GONE
+                    screenStatsText?.text = stats
+                }
+            },
+            onStatus = { st ->
+                main.post {
+                    if (!showing || activeTab != "screen") return@post
+                    screenHostStatus = st
+                    screenDisplayIdx = st.activeDisplayIndex
+                    screenLastError = if (st.ok) "" else st.error
+                    updateScreenControls()
+                }
+            },
+            onDisconnected = { reason ->
+                main.post {
+                    if (!showing || activeTab != "screen") return@post
+                    if (reason.isNotBlank()) screenLastError = reason
+                    screenImageView?.setImageBitmap(null)
+                    screenPlaceholder?.visibility = View.VISIBLE
+                    updateScreenControls()
+                }
+            }
+        )
+        screenClient = c
+        return c
+    }
+
+    private fun buildScreenTabShell(): LinearLayout {
+        val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        screenBannerSlot = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(screenBannerSlot, MATCH_PARENT, WRAP_CONTENT)
+
+        val topCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply { setColor(bgCard); setStroke(dp(1), borderSubtle); cornerRadius = dp(16).toFloat() }
+        }
+        screenStatsText = TextView(activity).apply {
+            text = "未连接 · 零带宽与 CPU 占用"
+            textSize = 12f
+            setTypeface(Typeface.MONOSPACE, Typeface.NORMAL)
+            setTextColor(inkSecondary)
+            setPadding(0, 0, 0, dp(8))
+        }
+        topCard.addView(screenStatsText)
+        screenControlRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val ctrlScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(screenControlRow) }
+        topCard.addView(ctrlScroll, MATCH_PARENT, WRAP_CONTENT)
+        root.addView(topCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // Interactive Desktop Canvas
+        val frame = FrameLayout(activity).apply {
+            background = GradientDrawable().apply { setColor(Color.parseColor("#060A13")); setStroke(dp(1), borderSubtle); cornerRadius = dp(16).toFloat() }
+        }
+        val iv = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        var downX = 0f
+        var downY = 0f
+        var startNormX = 0.5
+        var startNormY = 0.5
+        var moved = false
+
+        iv.setOnTouchListener { v, ev ->
+            val client = screenClient
+            if (client == null || !client.isConnected || v.width <= 4 || v.height <= 4) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    downX = ev.x; downY = ev.y
+                    startNormX = cursorNormX; startNormY = cursorNormY
+                    moved = false
+                    if (!screenTrackpadMode) {
+                        cursorNormX = (ev.x / v.width.toDouble()).coerceIn(0.0, 1.0)
+                        cursorNormY = (ev.y / v.height.toDouble()).coerceIn(0.0, 1.0)
+                        client.sendMouse(ScreenStreamClient.MOUSE_LEFT_DOWN, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(ev.x - downX) > dp(4) || kotlin.math.abs(ev.y - downY) > dp(4)) moved = true
+                    if (screenTrackpadMode) {
+                        cursorNormX = (startNormX + (ev.x - downX) / v.width.toDouble() * 1.4).coerceIn(0.0, 1.0)
+                        cursorNormY = (startNormY + (ev.y - downY) / v.height.toDouble() * 1.4).coerceIn(0.0, 1.0)
+                    } else {
+                        cursorNormX = (ev.x / v.width.toDouble()).coerceIn(0.0, 1.0)
+                        cursorNormY = (ev.y / v.height.toDouble()).coerceIn(0.0, 1.0)
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastTouchMoveMs >= 25L) {
+                        lastTouchMoveMs = now
+                        client.sendMouse(ScreenStreamClient.MOUSE_MOVE, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (screenTrackpadMode) {
+                        if (!moved) {
+                            client.sendMouse(ScreenStreamClient.MOUSE_LEFT_DOWN, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                            client.sendMouse(ScreenStreamClient.MOUSE_LEFT_UP, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                        }
+                    } else {
+                        client.sendMouse(ScreenStreamClient.MOUSE_LEFT_UP, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        screenImageView = iv
+        screenPlaceholder = TextView(activity).apply {
+            text = "按需远程桌面已就绪（零采集、零流量）\n点击上方「连接远程桌面」开始实时看屏与触控\n画面静止自动 0 fps · 切离页面立即断开"
+            textSize = 13f
+            setTextColor(inkSecondary)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(24), dp(18), dp(24))
+        }
+        frame.addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        frame.addView(screenPlaceholder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, dp(248)).apply { bottomMargin = dp(10) })
+
+        // Mouse Assist + Shortcut + Unicode Input Card
+        val ctrlCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = GradientDrawable().apply { setColor(bgCard); setStroke(dp(1), borderSubtle); cornerRadius = dp(16).toFloat() }
+        }
+
+        fun makeRowChips(items: List<Pair<String, () -> Unit>>): HorizontalScrollView {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((label, fn) in items) {
+                val b = makePillButton(label, bgDeep, borderSubtle, inkPrimary) { fn() }
+                b.textSize = 12.5f
+                b.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(42)).apply { marginEnd = dp(8) }
+                row.addView(b)
+            }
+            return HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+        }
+
+        ctrlCard.addView(makeRowChips(listOf(
+            "左键单击" to {
+                screenClient?.sendMouse(ScreenStreamClient.MOUSE_LEFT_DOWN, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                screenClient?.sendMouse(ScreenStreamClient.MOUSE_LEFT_UP, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+            },
+            "双击" to { screenClient?.sendMouse(ScreenStreamClient.MOUSE_DOUBLE_CLICK, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte()) },
+            "右键菜单" to {
+                screenClient?.sendMouse(ScreenStreamClient.MOUSE_RIGHT_DOWN, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+                screenClient?.sendMouse(ScreenStreamClient.MOUSE_RIGHT_UP, cursorNormX, cursorNormY, displayIndex = screenDisplayIdx.toByte())
+            },
+            "上滚" to { screenClient?.sendMouse(ScreenStreamClient.MOUSE_WHEEL, cursorNormX, cursorNormY, wheelDelta = 3, displayIndex = screenDisplayIdx.toByte()) },
+            "下滚" to { screenClient?.sendMouse(ScreenStreamClient.MOUSE_WHEEL, cursorNormX, cursorNormY, wheelDelta = -3, displayIndex = screenDisplayIdx.toByte()) }
+        )), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+
+        ctrlCard.addView(makeRowChips(listOf(
+            "Esc" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_ESCAPE) },
+            "回车" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_RETURN) },
+            "退格" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_BACKSPACE) },
+            "复制" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_COPY) },
+            "粘贴" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_PASTE) },
+            "撤销" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_UNDO) },
+            "切窗口" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_TASK_SWITCH) },
+            "显示桌面" to { screenClient?.sendKey(ScreenStreamClient.KEY_TAP, 0, ScreenStreamClient.KEY_SHOW_DESKTOP) }
+        )), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        val txtRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        screenTextInput = EditText(activity).apply {
+            hint = "输入中文、英文或符号键入电脑"
+            setHintTextColor(inkMuted); setTextColor(inkPrimary); textSize = 13.5f; setSingleLine()
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply { setColor(bgDeep); setStroke(dp(1), borderSubtle); cornerRadius = dp(11).toFloat() }
+        }
+        val sendTxt = makePillButton("输入", accentAmberSoft, accentAmber, accentAmber) {
+            val txt = screenTextInput?.text?.toString() ?: ""
+            if (txt.isEmpty()) return@makePillButton
+            val c = screenClient
+            if (c == null || !c.isConnected) { Toast.makeText(activity, "请先连接远程桌面", Toast.LENGTH_SHORT).show(); return@makePillButton }
+            c.sendText(txt)
+            screenTextInput?.setText("")
+        }
+        txtRow.addView(screenTextInput, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) })
+        txtRow.addView(sendTxt, WRAP_CONTENT, dp(46))
+        ctrlCard.addView(txtRow, MATCH_PARENT, WRAP_CONTENT)
+
+        root.addView(ctrlCard, MATCH_PARENT, WRAP_CONTENT)
+        return root
+    }
+
+    private fun updateScreenControls() {
+        val row = screenControlRow ?: return
+        row.removeAllViews()
+        val connected = screenClient?.isConnected == true
+
+        screenBannerSlot?.let { slot ->
+            slot.removeAllViews()
+            if (screenLastError.isNotBlank()) {
+                slot.addView(makeBannerView(screenLastError, warning = true), MATCH_PARENT, WRAP_CONTENT)
+            } else if (connected && screenHostStatus != null && screenHostStatus!!.note.isNotBlank()) {
+                slot.addView(makeBannerView(screenHostStatus!!.note, warning = !screenHostStatus!!.inputAllowed), MATCH_PARENT, WRAP_CONTENT)
+            }
+        }
+        if (!connected) screenStatsText?.text = "未连接 · 零带宽与 CPU 占用"
+
+        val connBtn = makePillButton(
+            label = if (connected) "断开连接" else "连接远程桌面",
+            fill = if (connected) dangerSoft else accentAmberSoft,
+            stroke = if (connected) dangerCoral else accentAmber,
+            textColor = if (connected) Color.parseColor("#FFD6D6") else accentAmber
+        ) {
+            if (screenClient?.isConnected == true) {
+                screenLastError = ""
+                screenClient?.disconnect()
+                updateScreenControls()
+            } else {
+                val ep = SyncEngine.resolveStreamEndpoint(targetId)
+                if (ep == null) {
+                    screenLastError = "设备离线或未获取到局域网地址"
+                    updateScreenControls()
+                    return@makePillButton
+                }
+                screenLastError = ""
+                screenStatsText?.text = "正在连接 ${ep.first}:${ep.second} …"
+                val (w, fps, q) = currentScreenPreset()
+                ensureScreenClient().connect(ep.first, ep.second, screenDisplayIdx, w, fps, q)
+                updateScreenControls()
+            }
+        }
+        connBtn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { marginEnd = dp(8) }
+        row.addView(connBtn)
+
+        val presets = listOf("流畅 960p", "均衡 1280p", "清晰 1600p")
+        presets.forEachIndexed { idx, label ->
+            val on = screenPresetIdx == idx
+            val b = makePillButton(label, if (on) accentAmberSoft else bgDeep, if (on) accentAmber else borderSubtle, if (on) accentAmber else inkSecondary) {
+                screenPresetIdx = idx
+                updateScreenControls()
+                if (screenClient?.isConnected == true) {
+                    val (w, fps, q) = currentScreenPreset()
+                    screenClient?.reconfig(screenDisplayIdx, w, fps, q)
+                }
+            }
+            b.textSize = 12.5f
+            b.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { marginEnd = dp(8) }
+            row.addView(b)
+        }
+
+        val modeBtn = makePillButton(
+            label = if (screenTrackpadMode) "触控板模式" else "直触模式",
+            fill = if (screenTrackpadMode) Color.argb(44, 143, 207, 179) else bgDeep,
+            stroke = if (screenTrackpadMode) accentSage else borderSubtle,
+            textColor = if (screenTrackpadMode) accentSage else inkSecondary
+        ) {
+            screenTrackpadMode = !screenTrackpadMode
+            updateScreenControls()
+            Toast.makeText(activity, if (screenTrackpadMode) "触控板模式：滑动移指针，轻点左键" else "直触模式：点击即定位并左键", Toast.LENGTH_SHORT).show()
+        }
+        modeBtn.textSize = 12.5f
+        modeBtn.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { marginEnd = dp(8) }
+        row.addView(modeBtn)
+
+        val displays = screenHostStatus?.displays ?: emptyList()
+        if (connected && displays.size > 1) {
+            for (d in displays) {
+                val on = d.index == screenDisplayIdx
+                val db = makePillButton(d.name, if (on) Color.argb(44, 143, 207, 179) else bgDeep, if (on) accentSage else borderSubtle, if (on) accentSage else inkSecondary) {
+                    screenDisplayIdx = d.index
+                    updateScreenControls()
+                    val (w, fps, q) = currentScreenPreset()
+                    screenClient?.reconfig(d.index, w, fps, q)
+                }
+                db.textSize = 12.5f
+                db.layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)).apply { marginEnd = dp(8) }
+                row.addView(db)
+            }
+        }
     }
 
     private fun makeVolumeSeek(initial: Double, onChange: (Double, Boolean) -> Unit): SeekBar {

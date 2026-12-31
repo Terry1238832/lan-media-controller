@@ -79,6 +79,7 @@ struct DeviceAnnouncement: Codable {
     var ip: String
     var subnet: String
     var port: Int
+    var streamPort: Int? = nil
     var ts: Int64
     var capabilities: [String]? = nil
     var player: PlayerState
@@ -94,6 +95,7 @@ struct DeviceRecord: Identifiable, Equatable {
     var ip: String
     var subnet: String
     var port: Int
+    var streamPort: Int = 53319
     var lastSeen: Int64
     var lastPacketTs: Int64
     var protocolRev: Int = 3

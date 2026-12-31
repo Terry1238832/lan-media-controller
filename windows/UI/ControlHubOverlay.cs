@@ -1,9 +1,11 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using LanMediaController.Models;
 using LanMediaController.Services;
@@ -18,6 +20,7 @@ using Panel = System.Windows.Controls.Panel;
 using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
 using TextBox = System.Windows.Controls.TextBox;
 using UserControl = System.Windows.Controls.UserControl;
+using WpfImage = System.Windows.Controls.Image;
 
 namespace LanMediaController.UI;
 
@@ -322,6 +325,22 @@ public sealed class ControlHubOverlay : UserControl
     private StackPanel? _toolsRecentFilesPanel;
     private Grid? _toolsActionsGrid;
 
+    // On-demand Remote Desktop stream client & persistent canvas
+    private readonly ScreenStreamClient _screenClient = new();
+    private StackPanel? _screenRoot;
+    private Border? _screenStatusBanner;
+    private StackPanel? _screenControlRow;
+    private StackPanel? _screenDisplayRow;
+    private TextBlock? _screenStatsLabel;
+    private Border? _screenCanvasFrame;
+    private WpfImage? _screenImage;
+    private TextBlock? _screenPlaceholder;
+    private TextBox? _screenTextInput;
+    private int _screenDisplayIdx;
+    private int _screenPresetIdx = 1; // 0=流畅(960/15/62), 1=均衡(1280/24/72), 2=清晰(1600/30/80)
+    private long _lastMouseMoveSentMs;
+    private string _screenLastError = "";
+
     private string _lastSliderKey = "";
     private long _lastSliderSentMs;
     private long _sliderLockUntilMs;
@@ -341,6 +360,7 @@ public sealed class ControlHubOverlay : UserControl
             await RefreshActiveTabAsync(renewLease: true);
         };
 
+        WireScreenClientEvents();
         Content = BuildLayout();
     }
 
@@ -372,6 +392,8 @@ public sealed class ControlHubOverlay : UserControl
         _toolsSnap = null;
         _procRoot = null;
         _toolsRoot = null;
+        _screenRoot = null;
+        _screenClient.Disconnect(silent: true);
         _confirmOverlay.Visibility = Visibility.Collapsed;
         var prev = _targetDeviceId;
         if (!string.IsNullOrEmpty(prev))
@@ -622,6 +644,9 @@ public sealed class ControlHubOverlay : UserControl
                 _lastProcessRev = 0;
                 _procRoot = null;
                 _toolsRoot = null;
+                _screenRoot = null;
+                _screenLastError = "";
+                _screenClient.Disconnect(silent: true);
                 if (!string.IsNullOrEmpty(prev)) _ = _engine.ReleaseLeaseAsync(prev);
                 RebuildDeviceBar();
                 RenderLoadingState();
@@ -640,6 +665,7 @@ public sealed class ControlHubOverlay : UserControl
         AddTab("audio", "\uE767", "音频与混音", "主音量、静音、输出设备切换与分应用独立混音");
         AddTab("processes", "\uE9D9", "任务管理", "CPU / 内存 / 网络 / 磁盘实时监控、进程管理与安全启动应用");
         AddTab("display", "\uE7F4", "屏幕与电源", "显示器亮度、息屏唤醒、防休眠、锁屏与延迟电源");
+        AddTab("screen", "\uE7F8", "远程桌面", "按需 TCP 53319 实时看屏与键鼠操控，静止自动 0 fps 节能");
         AddTab("tools", "\uEC7A", "效率工具", "剪贴板防回环同步、64KB 流式快传文件、推网址与白名单快捷指令");
     }
 
@@ -660,10 +686,12 @@ public sealed class ControlHubOverlay : UserControl
         btn.Click += async (_, _) =>
         {
             if (_activeTab == id) return;
+            if (_activeTab == "screen") _screenClient.Disconnect(silent: true);
             _activeTab = id;
             _lastProcessRev = 0;
             _procRoot = null;
             _toolsRoot = null;
+            _screenRoot = null;
             RebuildTabs();
             RenderLoadingState();
             await RefreshActiveTabAsync(renewLease: true);
@@ -717,6 +745,10 @@ public sealed class ControlHubOverlay : UserControl
             _lastProcessRev = snap.Rev;
             RenderProcessesTab(snap);
         }
+        else if (tab == "screen")
+        {
+            RenderScreenTab();
+        }
         else if (tab == "tools")
         {
             var snap = await _engine.GetToolsSnapshotAsync(target);
@@ -738,6 +770,7 @@ public sealed class ControlHubOverlay : UserControl
     {
         _procRoot = null;
         _toolsRoot = null;
+        _screenRoot = null;
         _contentBody.Children.Clear();
         _countdownTimer.Stop();
 
@@ -1002,6 +1035,7 @@ public sealed class ControlHubOverlay : UserControl
     {
         _procRoot = null;
         _toolsRoot = null;
+        _screenRoot = null;
         _contentBody.Children.Clear();
 
         if (!snap.Supported)
@@ -1224,6 +1258,7 @@ public sealed class ControlHubOverlay : UserControl
     private void RenderProcessesTab(ProcessSnapshot snap)
     {
         _toolsRoot = null;
+        _screenRoot = null;
         _countdownTimer.Stop();
 
         if (!snap.Supported)
@@ -1876,6 +1911,7 @@ public sealed class ControlHubOverlay : UserControl
     private void RenderToolsTab(ToolsSnapshot snap)
     {
         _procRoot = null;
+        _screenRoot = null;
         _countdownTimer.Stop();
 
         if (!snap.Supported)
@@ -2306,6 +2342,487 @@ public sealed class ControlHubOverlay : UserControl
             Child = g
         };
     }
+
+    // ==================== Phase 4 Remote Desktop Tab (On-Demand TCP 53319 + Full Mouse/Key/Unicode) ====================
+
+    private void WireScreenClientEvents()
+    {
+        _screenClient.FrameReceived += (jpegBytes, w, h, fps, kbps) =>
+        {
+            // Decode off UI thread and Freeze so Dispatcher receives a ready-to-render GPU bitmap
+            BitmapImage? bmp = null;
+            try
+            {
+                using var ms = new MemoryStream(jpegBytes);
+                var bi = new BitmapImage();
+                bi.BeginInit();
+                bi.CacheOption = BitmapCacheOption.OnLoad;
+                bi.StreamSource = ms;
+                bi.EndInit();
+                bi.Freeze();
+                bmp = bi;
+            }
+            catch { return; }
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isOpen || _activeTab != "screen" || _screenImage == null || bmp == null) return;
+                _screenImage.Source = bmp;
+                if (_screenPlaceholder != null) _screenPlaceholder.Visibility = Visibility.Collapsed;
+                if (_screenStatsLabel != null)
+                    _screenStatsLabel.Text = fps > 0.1 ? $"{fps:F0} fps · {kbps:F0} KB/s · {w}×{h}" : $"已连接 · {w}×{h}（画面静止节能中）";
+            });
+        };
+
+        _screenClient.StatusReceived += st =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isOpen || _activeTab != "screen") return;
+                _screenDisplayIdx = st.ActiveDisplayIndex;
+                _screenLastError = st.Ok ? "" : st.Error;
+                UpdateScreenControls();
+            });
+        };
+
+        _screenClient.Disconnected += reason =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isOpen || _activeTab != "screen") return;
+                if (!string.IsNullOrWhiteSpace(reason)) _screenLastError = reason;
+                if (_screenImage != null) _screenImage.Source = null;
+                if (_screenPlaceholder != null) _screenPlaceholder.Visibility = Visibility.Visible;
+                UpdateScreenControls();
+            });
+        };
+    }
+
+    private (int maxW, int maxFps, int quality) CurrentScreenPreset() => _screenPresetIdx switch
+    {
+        0 => (960, 15, 62),
+        2 => (1600, 30, 80),
+        _ => (1280, 24, 72)
+    };
+
+    private void RenderScreenTab()
+    {
+        _procRoot = null;
+        _toolsRoot = null;
+        _countdownTimer.Stop();
+
+        bool isMobilePeer = false;
+        var peer = _engine.GetNearbyPeersSnapshot().FirstOrDefault(p => p.DeviceId == _targetDeviceId);
+        if (peer != null && peer.Platform is "ios" or "android") isMobilePeer = true;
+
+        if (isMobilePeer)
+        {
+            _screenRoot = null;
+            _contentBody.Children.Clear();
+            _contentBody.Children.Add(CreateInfoBanner(
+                "手机端（iOS / Android）暂不作为远程桌面被控端；请切换到局域网 Windows 或 Mac 电脑即可开启实时看屏与键鼠操控。",
+                isWarning: false));
+            return;
+        }
+
+        if (_screenRoot == null)
+        {
+            _contentBody.Children.Clear();
+            _screenRoot = BuildScreenTabShell();
+            _contentBody.Children.Add(_screenRoot);
+        }
+
+        UpdateScreenControls();
+    }
+
+    private StackPanel BuildScreenTabShell()
+    {
+        var root = new StackPanel();
+
+        _screenStatusBanner = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.DangerBg),
+            BorderBrush = HubUiKit.Solid(HubUiKit.DangerCoral),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(15, 10, 15, 10),
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed
+        };
+        root.Children.Add(_screenStatusBanner);
+
+        // Top toolbar card
+        var barCard = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.BgCard),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(14, 12, 14, 12),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        var barStack = new StackPanel();
+
+        var topLine = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _screenControlRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _screenStatsLabel = new TextBlock
+        {
+            Text = "未连接 · 零带宽与 CPU 占用",
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 12,
+            Foreground = HubUiKit.Solid(HubUiKit.InkSecondary),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(_screenControlRow, 0); Grid.SetColumn(_screenStatsLabel, 1);
+        topLine.Children.Add(_screenControlRow); topLine.Children.Add(_screenStatsLabel);
+        barStack.Children.Add(topLine);
+
+        _screenDisplayRow = new StackPanel { Orientation = Orientation.Horizontal };
+        barStack.Children.Add(_screenDisplayRow);
+        barCard.Child = barStack;
+        root.Children.Add(barCard);
+
+        // Interactive Desktop Canvas
+        _screenCanvasFrame = new Border
+        {
+            Background = HubUiKit.Solid(Color.FromRgb(6, 10, 19)),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            MinHeight = 340,
+            MaxHeight = 460,
+            ClipToBounds = true,
+            Focusable = true,
+            FocusVisualStyle = null,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        var canvasGrid = new Grid();
+        _screenImage = new WpfImage
+        {
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = System.Windows.Input.Cursors.Arrow
+        };
+        RenderOptions.SetBitmapScalingMode(_screenImage, BitmapScalingMode.HighQuality);
+
+        _screenPlaceholder = new TextBlock
+        {
+            Text = "按需远程桌面已就绪（当前零采集、零流量）\n点击上方「连接远程桌面」开始实时观看与键鼠操控\n画面静止自动降为 0 fps · 切离页面或断网 3.5 秒自动销毁流",
+            FontSize = 13.5,
+            Foreground = HubUiKit.Solid(HubUiKit.InkSecondary),
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            LineHeight = 24
+        };
+        canvasGrid.Children.Add(_screenImage);
+        canvasGrid.Children.Add(_screenPlaceholder);
+        _screenCanvasFrame.Child = canvasGrid;
+
+        WireCanvasInputHandlers(_screenCanvasFrame, _screenImage);
+        root.Children.Add(_screenCanvasFrame);
+
+        // Bottom Shortcuts & Unicode Text Bar
+        var inputCard = new Border
+        {
+            Background = HubUiKit.Solid(HubUiKit.BgCard),
+            BorderBrush = HubUiKit.Solid(HubUiKit.BorderSubtle),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(14, 12, 14, 12)
+        };
+        var inStack = new StackPanel();
+        var keysRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+
+        void AddKeyChip(string label, ushort code, string tip)
+        {
+            var b = HubUiKit.CreateExactButton(
+                new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = HubUiKit.Solid(HubUiKit.InkPrimary) },
+                HubUiKit.BgDeep, HubUiKit.BgCardHover, HubUiKit.BgCardPressed, HubUiKit.BorderSubtle,
+                cornerRadius: 9, padding: new Thickness(11, 6, 11, 6), minHeight: 36, tooltip: tip);
+            b.Margin = new Thickness(0, 0, 6, 6);
+            b.Click += (_, _) => _ = _screenClient.SendKeyAsync(ScreenStreamProtocol.KeyTap, 0, code);
+            keysRow.Children.Add(b);
+        }
+
+        AddKeyChip("Esc", ScreenStreamProtocol.KeyEscape, "发送 Escape 键");
+        AddKeyChip("复制", ScreenStreamProtocol.KeyCopy, "发送 Ctrl+C (Win) / Cmd+C (Mac)");
+        AddKeyChip("粘贴", ScreenStreamProtocol.KeyPaste, "发送 Ctrl+V (Win) / Cmd+V (Mac)");
+        AddKeyChip("撤销", ScreenStreamProtocol.KeyUndo, "发送 Ctrl+Z (Win) / Cmd+Z (Mac)");
+        AddKeyChip("切窗口", ScreenStreamProtocol.KeyTaskSwitch, "发送 Alt+Tab (Win) / Cmd+Tab (Mac)");
+        AddKeyChip("显示桌面", ScreenStreamProtocol.KeyShowDesktop, "一键切换显示桌面");
+        AddKeyChip("搜索", ScreenStreamProtocol.KeySearch, "打开目标电脑搜索栏");
+        inStack.Children.Add(keysRow);
+
+        var txtRow = new Grid();
+        txtRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        txtRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        txtRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _screenTextInput = CreateStyledInput("输入中文、英文或符号后点右侧发送，直接键入目标电脑当前焦点窗口");
+        var txtWrap = WrapInputBox(_screenTextInput);
+        var sendTxtBtn = HubUiKit.CreateExactButton(
+            MakeIconLabel("\uE765", "输入文字", HubUiKit.AccentAmber, HubUiKit.InkPrimary),
+            HubUiKit.AccentAmberSoft, Color.FromArgb(68, 233, 152, 83), Color.FromArgb(95, 233, 152, 83), HubUiKit.AccentAmber,
+            cornerRadius: 11, padding: new Thickness(13, 8, 13, 8), minHeight: 42, tooltip: "以 Unicode 方式向目标电脑注入文字（完整支持中文）");
+        sendTxtBtn.Click += async (_, _) =>
+        {
+            var txt = _screenTextInput?.Text ?? "";
+            if (string.IsNullOrEmpty(txt)) return;
+            if (!_screenClient.IsConnected) { _onToast("请先点击上方「连接远程桌面」"); return; }
+            await _screenClient.SendTextAsync(txt);
+            if (_screenTextInput != null) _screenTextInput.Text = "";
+        };
+        Grid.SetColumn(txtWrap, 0); Grid.SetColumn(sendTxtBtn, 2);
+        txtRow.Children.Add(txtWrap); txtRow.Children.Add(sendTxtBtn);
+        inStack.Children.Add(txtRow);
+
+        inputCard.Child = inStack;
+        root.Children.Add(inputCard);
+        return root;
+    }
+
+    private void UpdateScreenControls()
+    {
+        if (_screenControlRow == null || _screenDisplayRow == null) return;
+        _screenControlRow.Children.Clear();
+        _screenDisplayRow.Children.Clear();
+
+        bool connected = _screenClient.IsConnected;
+
+        if (_screenStatusBanner != null)
+        {
+            if (!string.IsNullOrWhiteSpace(_screenLastError))
+            {
+                _screenStatusBanner.Background = HubUiKit.Solid(HubUiKit.DangerBg);
+                _screenStatusBanner.BorderBrush = HubUiKit.Solid(HubUiKit.DangerCoral);
+                _screenStatusBanner.Child = new TextBlock { Text = _screenLastError, FontSize = 12.5, Foreground = HubUiKit.Solid(Color.FromRgb(255, 214, 214)), TextWrapping = TextWrapping.Wrap };
+                _screenStatusBanner.Visibility = Visibility.Visible;
+            }
+            else if (connected && _screenClient.LastStatus != null && !string.IsNullOrWhiteSpace(_screenClient.LastStatus.Note))
+            {
+                bool readOnly = !_screenClient.LastStatus.InputAllowed;
+                _screenStatusBanner.Background = HubUiKit.Solid(readOnly ? HubUiKit.AccentAmberSoft : HubUiKit.BgCard);
+                _screenStatusBanner.BorderBrush = HubUiKit.Solid(readOnly ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle);
+                _screenStatusBanner.Child = new TextBlock { Text = _screenClient.LastStatus.Note, FontSize = 12, Foreground = HubUiKit.Solid(HubUiKit.InkSecondary), TextWrapping = TextWrapping.Wrap };
+                _screenStatusBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _screenStatusBanner.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        if (!connected && _screenStatsLabel != null)
+            _screenStatsLabel.Text = "未连接 · 零带宽与 CPU 占用";
+
+        var connBtn = HubUiKit.CreateExactButton(
+            MakeIconLabel(connected ? "\uE711" : "\uE768", connected ? "断开连接" : "连接远程桌面",
+                connected ? HubUiKit.DangerCoral : HubUiKit.AccentAmber, HubUiKit.InkPrimary),
+            normalBg: connected ? HubUiKit.DangerBg : HubUiKit.AccentAmberSoft,
+            hoverBg: connected ? HubUiKit.DangerBgHover : Color.FromArgb(68, 233, 152, 83),
+            pressedBg: connected ? HubUiKit.DangerBgPressed : Color.FromArgb(95, 233, 152, 83),
+            borderColor: connected ? HubUiKit.DangerCoral : HubUiKit.AccentAmber,
+            cornerRadius: 11, padding: new Thickness(14, 8, 14, 8), minHeight: 40,
+            tooltip: connected ? "立即断开远程桌面并释放目标电脑采集管线" : "连接目标电脑 TCP 53319 远程桌面流");
+        connBtn.Margin = new Thickness(0, 0, 8, 0);
+        connBtn.Click += async (_, _) =>
+        {
+            if (_screenClient.IsConnected)
+            {
+                _screenLastError = "";
+                _screenClient.Disconnect();
+                UpdateScreenControls();
+                return;
+            }
+            if (_targetDeviceId == _engine.DeviceId)
+                _onToast("提示：正在以本机自环模式预览，请注意避免画面套娃");
+            if (!_engine.TryResolveStreamEndpoint(_targetDeviceId, out var ip, out var port))
+            {
+                _screenLastError = "设备离线或未获取到局域网地址";
+                UpdateScreenControls();
+                return;
+            }
+            _screenLastError = "";
+            if (_screenStatsLabel != null) _screenStatsLabel.Text = $"正在连接 {ip}:{port} …";
+            var (maxW, maxFps, quality) = CurrentScreenPreset();
+            var ok = await _screenClient.ConnectAsync(ip, port, new ScreenHelloConfig
+            {
+                DisplayIndex = _screenDisplayIdx,
+                MaxWidth = maxW,
+                MaxFps = maxFps,
+                Quality = quality
+            });
+            if (ok) UpdateScreenControls();
+        };
+        _screenControlRow.Children.Add(connBtn);
+
+        string[] presets = { "流畅 960p", "均衡 1280p", "清晰 1600p" };
+        for (int i = 0; i < presets.Length; i++)
+        {
+            int idx = i;
+            bool on = _screenPresetIdx == idx;
+            var pb = HubUiKit.CreateExactButton(
+                new TextBlock { Text = presets[idx], FontSize = 12, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, Foreground = HubUiKit.Solid(on ? HubUiKit.AccentAmber : HubUiKit.InkSecondary) },
+                normalBg: on ? HubUiKit.AccentAmberSoft : HubUiKit.BgDeep,
+                hoverBg: HubUiKit.BgCardHover, pressedBg: HubUiKit.BgCardPressed,
+                borderColor: on ? HubUiKit.AccentAmber : HubUiKit.BorderSubtle,
+                cornerRadius: 9, padding: new Thickness(11, 6, 11, 6), minHeight: 38, tooltip: $"切换画质与帧率档位：{presets[idx]}");
+            pb.Margin = new Thickness(0, 0, 6, 0);
+            pb.Click += async (_, _) =>
+            {
+                _screenPresetIdx = idx;
+                UpdateScreenControls();
+                if (_screenClient.IsConnected)
+                {
+                    var (w, fps, q) = CurrentScreenPreset();
+                    await _screenClient.SendReconfigAsync(new ScreenHelloConfig { DisplayIndex = _screenDisplayIdx, MaxWidth = w, MaxFps = fps, Quality = q });
+                }
+            };
+            _screenControlRow.Children.Add(pb);
+        }
+
+        // Display switcher strip when host reports multiple monitors
+        var displays = _screenClient.LastStatus?.Displays;
+        if (connected && displays != null && displays.Count > 1)
+        {
+            foreach (var d in displays)
+            {
+                int dIdx = d.Index;
+                bool on = dIdx == _screenDisplayIdx;
+                var db = HubUiKit.CreateExactButton(
+                    new TextBlock { Text = $"{d.Name} ({d.Width}×{d.Height})", FontSize = 11.5, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, Foreground = HubUiKit.Solid(on ? HubUiKit.AccentSage : HubUiKit.InkSecondary) },
+                    normalBg: on ? Color.FromArgb(40, 143, 207, 179) : HubUiKit.BgDeep,
+                    hoverBg: HubUiKit.BgCardHover, pressedBg: HubUiKit.BgCardPressed,
+                    borderColor: on ? HubUiKit.AccentSage : HubUiKit.BorderSubtle,
+                    cornerRadius: 9, padding: new Thickness(10, 5, 10, 5), minHeight: 34, tooltip: $"切换到 {d.Name}");
+                db.Margin = new Thickness(0, 0, 6, 0);
+                db.Click += async (_, _) =>
+                {
+                    _screenDisplayIdx = dIdx;
+                    UpdateScreenControls();
+                    var (w, fps, q) = CurrentScreenPreset();
+                    await _screenClient.SendReconfigAsync(new ScreenHelloConfig { DisplayIndex = dIdx, MaxWidth = w, MaxFps = fps, Quality = q });
+                };
+                _screenDisplayRow.Children.Add(db);
+            }
+        }
+    }
+
+    private void WireCanvasInputHandlers(Border frame, WpfImage img)
+    {
+        bool TryNorm(System.Windows.Input.MouseEventArgs e, out double nx, out double ny)
+        {
+            nx = ny = 0;
+            if (!_screenClient.IsConnected || img.ActualWidth < 4 || img.ActualHeight < 4) return false;
+            var pt = e.GetPosition(img);
+            if (pt.X < 0 || pt.Y < 0 || pt.X > img.ActualWidth || pt.Y > img.ActualHeight) return false;
+            nx = Math.Clamp(pt.X / img.ActualWidth, 0, 1);
+            ny = Math.Clamp(pt.Y / img.ActualHeight, 0, 1);
+            return true;
+        }
+
+        img.MouseMove += (_, e) =>
+        {
+            if (!TryNorm(e, out var nx, out var ny)) return;
+            long now = ProtocolJson.NowMillis();
+            if (now - _lastMouseMoveSentMs < 25) return;
+            _lastMouseMoveSentMs = now;
+            _ = _screenClient.SendMouseAsync(ScreenStreamProtocol.MouseMove, nx, ny, displayIndex: (byte)_screenDisplayIdx);
+        };
+
+        img.MouseDown += (_, e) =>
+        {
+            frame.Focus();
+            if (!TryNorm(e, out var nx, out var ny)) return;
+            if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
+            {
+                _ = _screenClient.SendMouseAsync(ScreenStreamProtocol.MouseDoubleClick, nx, ny, displayIndex: (byte)_screenDisplayIdx);
+                e.Handled = true;
+                return;
+            }
+            byte ev = e.ChangedButton switch
+            {
+                MouseButton.Left => ScreenStreamProtocol.MouseLeftDown,
+                MouseButton.Right => ScreenStreamProtocol.MouseRightDown,
+                MouseButton.Middle => ScreenStreamProtocol.MouseMiddleDown,
+                _ => (byte)255
+            };
+            if (ev != 255)
+            {
+                _ = _screenClient.SendMouseAsync(ev, nx, ny, displayIndex: (byte)_screenDisplayIdx);
+                e.Handled = true;
+            }
+        };
+
+        img.MouseUp += (_, e) =>
+        {
+            if (!TryNorm(e, out var nx, out var ny)) return;
+            byte ev = e.ChangedButton switch
+            {
+                MouseButton.Left => ScreenStreamProtocol.MouseLeftUp,
+                MouseButton.Right => ScreenStreamProtocol.MouseRightUp,
+                MouseButton.Middle => ScreenStreamProtocol.MouseMiddleUp,
+                _ => (byte)255
+            };
+            if (ev != 255)
+            {
+                _ = _screenClient.SendMouseAsync(ev, nx, ny, displayIndex: (byte)_screenDisplayIdx);
+                e.Handled = true;
+            }
+        };
+
+        img.MouseWheel += (_, e) =>
+        {
+            if (!TryNorm(e, out var nx, out var ny)) return;
+            short steps = (short)Math.Clamp(e.Delta / 120, -10, 10);
+            if (steps == 0) steps = e.Delta > 0 ? (short)1 : (short)-1;
+            _ = _screenClient.SendMouseAsync(ScreenStreamProtocol.MouseWheel, nx, ny, wheelDelta: steps, displayIndex: (byte)_screenDisplayIdx);
+            e.Handled = true;
+        };
+
+        frame.PreviewKeyDown += (_, e) =>
+        {
+            if (!_screenClient.IsConnected) return;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            ushort canonical = MapWpfKeyToCanonical(key);
+            if (canonical == 0) return;
+            byte mods = 0;
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) mods |= ScreenStreamProtocol.ModCtrl;
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) mods |= ScreenStreamProtocol.ModShift;
+            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) mods |= ScreenStreamProtocol.ModAlt;
+            if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) mods |= ScreenStreamProtocol.ModMeta;
+            _ = _screenClient.SendKeyAsync(ScreenStreamProtocol.KeyTap, mods, canonical);
+            e.Handled = true;
+        };
+    }
+
+    private static ushort MapWpfKeyToCanonical(Key k) => k switch
+    {
+        Key.Escape => ScreenStreamProtocol.KeyEscape,
+        Key.Enter => ScreenStreamProtocol.KeyReturn,
+        Key.Tab => ScreenStreamProtocol.KeyTab,
+        Key.Back => ScreenStreamProtocol.KeyBackspace,
+        Key.Delete => ScreenStreamProtocol.KeyDelete,
+        Key.Space => ScreenStreamProtocol.KeySpace,
+        Key.Left => ScreenStreamProtocol.KeyLeft,
+        Key.Right => ScreenStreamProtocol.KeyRight,
+        Key.Up => ScreenStreamProtocol.KeyUpKey,
+        Key.Down => ScreenStreamProtocol.KeyDownKey,
+        Key.Home => ScreenStreamProtocol.KeyHome,
+        Key.End => ScreenStreamProtocol.KeyEnd,
+        Key.PageUp => ScreenStreamProtocol.KeyPageUp,
+        Key.PageDown => ScreenStreamProtocol.KeyPageDown,
+        >= Key.F1 and <= Key.F12 => (ushort)(30 + (k - Key.F1)),
+        >= Key.D0 and <= Key.D9 => (ushort)('0' + (k - Key.D0)),
+        >= Key.A and <= Key.Z => (ushort)('A' + (k - Key.A)),
+        _ => 0
+    };
 
     private static Style CreateSleekScrollBarStyle()
     {

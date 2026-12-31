@@ -106,6 +106,7 @@ public sealed class DeviceAnnouncement
     public string Ip { get; set; } = "";
     public string Subnet { get; set; } = "";
     public int Port { get; set; } = 53318;
+    public int? StreamPort { get; set; }
     public long Ts { get; set; }
     public List<string>? Capabilities { get; set; }
     public PlayerState Player { get; set; } = new();
@@ -122,6 +123,7 @@ public sealed class DeviceRecord
     public string Ip { get; set; } = "";
     public string Subnet { get; set; } = "";
     public int Port { get; set; } = 53318;
+    public int StreamPort { get; set; } = 53319;
     public long LastSeen { get; set; }
     public long LastPacketTs { get; set; }
     public int ProtocolRev { get; set; } = 3;
@@ -146,6 +148,7 @@ public sealed class AppConfig
     public string DeviceName { get; set; } = "";
     public bool AllowRemotePower { get; set; } = true;
     public bool AllowRemoteProcess { get; set; } = true;
+    public bool AllowRemoteScreen { get; set; } = true;
     public bool AutoClipboardSync { get; set; } = false;
 }
 

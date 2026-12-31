@@ -145,6 +145,21 @@ struct ControlHubSheet: View {
     @State private var urlDraft = ""
     @State private var sendingFile = false
     @State private var showFileImporter = false
+    @StateObject private var screenClient = ScreenStreamClient()
+    @State private var screenPresetIdx = 1
+    @State private var screenDisplayIdx = 0
+    @State private var screenTextDraft = ""
+    #if os(iOS)
+    @State private var trackpadMode = true
+    #else
+    @State private var trackpadMode = false
+    #endif
+    @State private var cursorNormX: Double = 0.5
+    @State private var cursorNormY: Double = 0.5
+    @State private var dragStartNormX: Double = 0.5
+    @State private var dragStartNormY: Double = 0.5
+    @State private var dragMoved = false
+    @State private var lastMoveSentMs: Int64 = 0
     @State private var loading = true
     @State private var toastText = ""
     @State private var lastSentMs: Int64 = 0
@@ -212,6 +227,8 @@ struct ControlHubSheet: View {
                         audioSection(audioSnap ?? AudioSnapshot(ok: false, error: "暂无音频状态", supported: false))
                     } else if activeTab == "processes" {
                         processesSection(processSnap ?? ProcessSnapshot(ok: false, error: "暂无进程监控状态", supported: false))
+                    } else if activeTab == "screen" {
+                        screenSection()
                     } else if activeTab == "tools" {
                         toolsSection(toolsSnap ?? ToolsSnapshot(ok: false, error: "暂无效率工具状态", supported: false))
                     } else {
@@ -247,6 +264,7 @@ struct ControlHubSheet: View {
             pollTask = nil
             searchTask?.cancel()
             searchTask = nil
+            screenClient.disconnect(clearError: true)
             let released = targetId
             Task { await engine.releaseLease(targetDeviceId: released) }
         }
@@ -360,6 +378,7 @@ struct ControlHubSheet: View {
                 tabButton(id: "audio", icon: "speaker.wave.3.fill", title: "音频与混音", tip: "主音量、静音、输出设备切换与分应用音量")
                 tabButton(id: "processes", icon: "cpu", title: "任务管理", tip: "CPU/内存/网络/磁盘实时监控、进程操控与启动应用")
                 tabButton(id: "display", icon: "display", title: "屏幕与电源", tip: "显示器亮度、息屏唤醒、防休眠、锁屏与电源")
+                tabButton(id: "screen", icon: "rectangle.on.rectangle.angled", title: "远程桌面", tip: "按需 TCP 53319 实时看屏与键鼠操控，静止自动节能")
                 tabButton(id: "tools", icon: "paperplane.fill", title: "效率工具", tip: "剪贴板防回环同步、64KB 流式传文件、推网址与白名单快捷指令")
             }
             .padding(.horizontal, 18).padding(.bottom, 12)
@@ -370,9 +389,10 @@ struct ControlHubSheet: View {
         let on = activeTab == id
         return Button {
             guard activeTab != id else { return }
+            if activeTab == "screen" { screenClient.disconnect(clearError: true) }
             activeTab = id
             lastProcessRev = 0
-            loading = true
+            loading = id != "screen"
             Task { await refreshOnce(renew: true) }
         } label: {
             HStack(spacing: 7) {
@@ -1204,6 +1224,276 @@ struct ControlHubSheet: View {
         }
     }
 
+    // MARK: - Phase 4 Remote Desktop Tab (On-Demand TCP 53319 + Trackpad / Direct Touch)
+
+    private func currentScreenPreset() -> (maxW: Int, maxFps: Int, quality: Int) {
+        switch screenPresetIdx {
+        case 0: return (960, 15, 62)
+        case 2: return (1600, 30, 80)
+        default: return (1280, 24, 72)
+        }
+    }
+
+    @ViewBuilder
+    private func screenSection() -> some View {
+        if activeEndpoint.isMobile {
+            infoBanner("手机端（iOS / Android）暂不作为远程桌面被控端；请切换到局域网 Windows 或 Mac 电脑即可开启实时看屏与键鼠操控。", warning: false)
+        } else {
+            if !screenClient.errorMessage.isEmpty {
+                infoBanner(screenClient.errorMessage, warning: true)
+            } else if screenClient.connected, let st = screenClient.hostStatus, !st.note.isEmpty {
+                infoBanner(st.note, warning: !st.inputAllowed)
+            }
+
+            // 1. Connection & Preset Toolbar
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Button {
+                        if screenClient.connected || screenClient.connecting {
+                            screenClient.disconnect(clearError: true)
+                        } else {
+                            guard let ep = engine.resolveStreamEndpoint(targetDeviceId: activeEndpoint.id) else {
+                                showToast("目标设备离线或未获取到局域网地址")
+                                return
+                            }
+                            let p = currentScreenPreset()
+                            screenClient.connect(
+                                hostIP: ep.ip,
+                                streamPort: ep.port,
+                                config: ScreenHelloConfig(displayIndex: screenDisplayIdx, maxWidth: p.maxW, maxFps: p.maxFps, quality: p.quality)
+                            )
+                        }
+                    } label: {
+                        Label(
+                            screenClient.connected ? "断开连接" : (screenClient.connecting ? "正在连接…" : "连接远程桌面"),
+                            systemImage: screenClient.connected ? "xmark.circle.fill" : "play.rectangle.fill"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(screenClient.connected ? Color(red: 1, green: 0.82, blue: 0.82) : HubPalette.amber)
+                        .padding(.horizontal, 14).frame(minHeight: 42)
+                    }
+                    .buttonStyle(HubExactButtonStyle(
+                        fill: screenClient.connected ? HubPalette.dangerSoft : HubPalette.amberSoft,
+                        border: screenClient.connected ? HubPalette.danger : HubPalette.amber,
+                        cornerRadius: 11
+                    ))
+
+                    Spacer(minLength: 4)
+
+                    Text(screenClient.statsText.isEmpty ? "未连接 · 零占用" : screenClient.statsText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HubPalette.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        let presetNames = ["流畅 960p", "均衡 1280p", "清晰 1600p"]
+                        ForEach(0..<presetNames.count, id: \.self) { idx in
+                            let on = screenPresetIdx == idx
+                            procFilterPill(presetNames[idx], active: on, tint: HubPalette.amber, tip: "切换远程桌面清晰度与帧率") {
+                                screenPresetIdx = idx
+                                if screenClient.connected {
+                                    let p = currentScreenPreset()
+                                    screenClient.reconfig(ScreenHelloConfig(displayIndex: screenDisplayIdx, maxWidth: p.maxW, maxFps: p.maxFps, quality: p.quality))
+                                }
+                            }
+                        }
+
+                        procFilterPill(
+                            trackpadMode ? "触控板模式" : "直触点击模式",
+                            active: trackpadMode,
+                            tint: HubPalette.sage,
+                            tip: trackpadMode ? "单指相对移动指针、轻点左键（不遮挡画面）" : "点哪按哪，适合大屏直接点击"
+                        ) {
+                            trackpadMode.toggle()
+                            showToast(trackpadMode ? "已切换：触控板模式（滑动移指针、轻点左键）" : "已切换：直触点击模式（点击即定位并左键）")
+                        }
+
+                        if let displays = screenClient.hostStatus?.displays, displays.count > 1 {
+                            ForEach(displays) { d in
+                                procFilterPill(d.name, active: d.index == screenDisplayIdx, tint: HubPalette.sage, tip: "切换到 \(d.name)") {
+                                    screenDisplayIdx = d.index
+                                    let p = currentScreenPreset()
+                                    screenClient.reconfig(ScreenHelloConfig(displayIndex: d.index, maxWidth: p.maxW, maxFps: p.maxFps, quality: p.quality))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(HubPalette.bgCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HubPalette.hairline))
+
+            // 2. Interactive Desktop Canvas
+            let aspect: CGFloat = (screenClient.frameWidth > 0 && screenClient.frameHeight > 0)
+                ? CGFloat(screenClient.frameWidth) / CGFloat(screenClient.frameHeight)
+                : 16.0 / 9.0
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(red: 6 / 255, green: 10 / 255, blue: 19 / 255))
+
+                if let img = screenClient.latestImage {
+                    GeometryReader { geo in
+                        ZStack(alignment: .topLeading) {
+                            #if os(macOS)
+                            Image(nsImage: img)
+                                .resizable()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                            #else
+                            Image(uiImage: img)
+                                .resizable()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                            #endif
+
+                            if trackpadMode {
+                                Circle()
+                                    .fill(HubPalette.amber.opacity(0.85))
+                                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                                    .frame(width: 12, height: 12)
+                                    .offset(
+                                        x: max(0, min(geo.size.width - 12, CGFloat(cursorNormX) * geo.size.width - 6)),
+                                        y: max(0, min(geo.size.height - 12, CGFloat(cursorNormY) * geo.size.height - 6))
+                                    )
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { g in
+                                    let w = max(1, Double(geo.size.width))
+                                    let h = max(1, Double(geo.size.height))
+                                    if trackpadMode {
+                                        if !dragMoved {
+                                            dragStartNormX = cursorNormX
+                                            dragStartNormY = cursorNormY
+                                        }
+                                        let dx = Double(g.translation.width) / w * 1.35
+                                        let dy = Double(g.translation.height) / h * 1.35
+                                        if abs(g.translation.width) > 4 || abs(g.translation.height) > 4 { dragMoved = true }
+                                        cursorNormX = max(0, min(1, dragStartNormX + dx))
+                                        cursorNormY = max(0, min(1, dragStartNormY + dy))
+                                    } else {
+                                        cursorNormX = max(0, min(1, Double(g.location.x) / w))
+                                        cursorNormY = max(0, min(1, Double(g.location.y) / h))
+                                        if !dragMoved {
+                                            dragMoved = true
+                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                                            return
+                                        }
+                                    }
+                                    let now = nowMillisCompat()
+                                    if now - lastMoveSentMs >= 25 {
+                                        lastMoveSentMs = now
+                                        screenClient.sendMouse(eventType: ScreenStreamConst.mouseMove, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                                    }
+                                }
+                                .onEnded { _ in
+                                    if trackpadMode {
+                                        if !dragMoved {
+                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                                        }
+                                    } else {
+                                        screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                                    }
+                                    dragMoved = false
+                                }
+                        )
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 32)).foregroundStyle(HubPalette.inkMuted)
+                        Text(screenClient.connecting ? "正在握手并等待首帧画面…" : "按需远程桌面已就绪（当前零采集、零流量）")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(HubPalette.inkPrimary)
+                        Text("画面静止自动降为 0 fps · 切离页面或断网 3.5 秒自动销毁采集流")
+                            .font(.caption).foregroundStyle(HubPalette.inkSecondary).multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                }
+            }
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: 430)
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HubPalette.hairline))
+
+            // 3. Mouse Assist & Quick Shortcut + Unicode Text Bar
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        screenBtn("左键单击") {
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseLeftUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                        }
+                        screenBtn("双击") {
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseDoubleClick, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                        }
+                        screenBtn("右键菜单") {
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseRightDown, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseRightUp, normX: cursorNormX, normY: cursorNormY, displayIndex: UInt8(screenDisplayIdx))
+                        }
+                        screenBtn("上滚") {
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseWheel, normX: cursorNormX, normY: cursorNormY, wheelDelta: 3, displayIndex: UInt8(screenDisplayIdx))
+                        }
+                        screenBtn("下滚") {
+                            screenClient.sendMouse(eventType: ScreenStreamConst.mouseWheel, normX: cursorNormX, normY: cursorNormY, wheelDelta: -3, displayIndex: UInt8(screenDisplayIdx))
+                        }
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        screenBtn("Esc") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyEscape) }
+                        screenBtn("回车") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyReturn) }
+                        screenBtn("退格") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyBackspace) }
+                        screenBtn("复制") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyCopy) }
+                        screenBtn("粘贴") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyPaste) }
+                        screenBtn("撤销") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyUndo) }
+                        screenBtn("切窗口") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyTaskSwitch) }
+                        screenBtn("显示桌面") { screenClient.sendKey(eventType: ScreenStreamConst.keyTap, modifiers: 0, canonicalKey: ScreenStreamConst.keyShowDesktop) }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("输入中文、英文或符号直接键入目标电脑", text: $screenTextDraft)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .padding(.horizontal, 12).frame(minHeight: 42)
+                        .background(HubPalette.bgDeep, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(HubPalette.hairline))
+
+                    Button {
+                        guard !screenTextDraft.isEmpty else { return }
+                        guard screenClient.connected else { showToast("请先连接远程桌面"); return }
+                        screenClient.sendText(screenTextDraft)
+                        screenTextDraft = ""
+                    } label: {
+                        Text("输入文字").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HubPalette.amber)
+                            .padding(.horizontal, 14).frame(minHeight: 42)
+                    }
+                    .buttonStyle(HubExactButtonStyle(fill: HubPalette.amberSoft, border: HubPalette.amber, cornerRadius: 11))
+                }
+            }
+            .padding(14)
+            .background(HubPalette.bgCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HubPalette.hairline))
+        }
+    }
+
+    private func screenBtn(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.caption.weight(.semibold))
+                .foregroundStyle(HubPalette.inkPrimary)
+                .padding(.horizontal, 12).frame(minHeight: 40)
+        }
+        .buttonStyle(HubExactButtonStyle(fill: HubPalette.bgDeep, cornerRadius: 10))
+    }
+
     // MARK: - Helpers
 
     private func sectionCard<Content: View>(title: String, subtitle: String, danger: Bool = false, @ViewBuilder content: () -> Content) -> some View {
@@ -1267,6 +1557,7 @@ struct ControlHubSheet: View {
         guard targetId != id else { return }
         let prev = targetId
         targetId = id
+        screenClient.disconnect(clearError: true)
         audioSnap = nil
         displaySnap = nil
         processSnap = nil
@@ -1295,6 +1586,10 @@ struct ControlHubSheet: View {
     private func refreshOnce(renew: Bool) async {
         let tid = activeEndpoint.id
         let tab = activeTab
+        if tab == "screen" {
+            loading = false
+            return
+        }
         if renew { await engine.renewLease(targetDeviceId: tid, topics: [tab]) }
         if nowMillisCompat() < lockSliderUntilMs { return }
         if tab == "audio" {

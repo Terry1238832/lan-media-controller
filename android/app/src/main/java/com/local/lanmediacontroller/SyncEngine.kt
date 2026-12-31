@@ -638,6 +638,14 @@ object SyncEngine {
         }
     }
 
+    fun resolveStreamEndpoint(targetDeviceId: String): Pair<String, Int>? {
+        synchronized(lock) {
+            val peer = nearbyPeers[targetDeviceId] ?: return null
+            if (peer.ip.isEmpty()) return null
+            return peer.ip to (if (peer.streamPort > 0) peer.streamPort else ScreenStreamClient.DEFAULT_STREAM_PORT)
+        }
+    }
+
     fun renewLease(targetDeviceId: String, topics: List<String>) {
         if (targetDeviceId == deviceId) return
         val (ip, port) = resolvePeerEndpoint(targetDeviceId) ?: return
@@ -997,6 +1005,7 @@ object SyncEngine {
             val pktTs = obj.optLong("ts", now)
             val effIp = if (senderIp.isNotEmpty() && senderIp != "0.0.0.0" && senderIp != "127.0.0.1") senderIp else obj.optString("ip", "")
             val effPort = obj.optInt("port", DEFAULT_PORT).let { if (it > 0) it else DEFAULT_PORT }
+            val effStreamPort = obj.optInt("streamPort", ScreenStreamClient.DEFAULT_STREAM_PORT).let { if (it > 0) it else ScreenStreamClient.DEFAULT_STREAM_PORT }
             val alias = obj.optString("alias", "").ifBlank { obj.optString("deviceName", "设备") }
             val rawPlayer = PlayerState.fromJson(obj.optJSONObject("player"))
             val rawSources = PlayerState.listFromJson(obj.optJSONArray("sources"))
@@ -1049,6 +1058,7 @@ object SyncEngine {
                         ip = effIp.ifEmpty { existing.ip },
                         subnet = peerSubnet,
                         port = effPort,
+                        streamPort = effStreamPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
                         protocolRev = protoRev,
@@ -1068,6 +1078,7 @@ object SyncEngine {
                         ip = effIp,
                         subnet = peerSubnet,
                         port = effPort,
+                        streamPort = effStreamPort,
                         lastSeen = now,
                         lastPacketTs = pktTs,
                         protocolRev = protoRev,

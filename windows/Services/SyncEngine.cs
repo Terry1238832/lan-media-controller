@@ -27,20 +27,23 @@ public sealed class SyncEngine : IDisposable
     private readonly WindowsDisplayPowerService _displayPower = new();
     private readonly WindowsProcessService _processes = new();
     private readonly WindowsToolsService _tools = new();
+    private readonly WindowsScreenStreamHost _screenHost = new();
     private readonly HttpClient _scanClient;
     private readonly HttpClient _syncClient;
     private readonly HttpClient _uploadClient;
     private readonly object _stateLock = new();
 
-    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power", "processes", "tools" };
+    private static readonly string[] LocalCapabilities = { "media", "audio", "display", "power", "processes", "tools", "screen" };
 
     public LeaseManager Leases => _leases;
     public WindowsAudioService Audio => _audio;
     public WindowsDisplayPowerService DisplayPower => _displayPower;
     public WindowsProcessService Processes => _processes;
     public WindowsToolsService Tools => _tools;
+    public WindowsScreenStreamHost ScreenHost => _screenHost;
     public bool AllowRemotePower => _displayPower.AllowRemotePower;
     public bool AllowRemoteProcess => _processes.AllowRemoteProcess;
+    public bool AllowRemoteScreen => _screenHost.AllowRemoteScreen;
     public bool AutoClipboardSync => _tools.AutoClipboardSync;
 
     private readonly Dictionary<string, DeviceRecord> _nearbyPeers = new();
@@ -115,6 +118,7 @@ public sealed class SyncEngine : IDisposable
                     if (!string.IsNullOrWhiteSpace(cfg.DeviceName)) DeviceName = cfg.DeviceName.Trim();
                     _displayPower.AllowRemotePower = cfg.AllowRemotePower;
                     _processes.AllowRemoteProcess = cfg.AllowRemoteProcess;
+                    _screenHost.AllowRemoteScreen = cfg.AllowRemoteScreen;
                     _tools.SetAutoClipboardSync(cfg.AutoClipboardSync);
                 }
             }
@@ -141,6 +145,7 @@ public sealed class SyncEngine : IDisposable
                 DeviceName = DeviceName,
                 AllowRemotePower = _displayPower.AllowRemotePower,
                 AllowRemoteProcess = _processes.AllowRemoteProcess,
+                AllowRemoteScreen = _screenHost.AllowRemoteScreen,
                 AutoClipboardSync = _tools.AutoClipboardSync
             }, ProtocolJson.Options);
             File.WriteAllText(ConfigPath, json, Encoding.UTF8);
@@ -155,6 +160,7 @@ public sealed class SyncEngine : IDisposable
         RefreshNetworkInfo();
         StartUdp();
         StartTcpHttpServer();
+        _screenHost.Start(ScreenStreamProtocol.DefaultStreamPort);
 
         _tools.LocalClipboardChanged += (text, hash) => _ = BroadcastAutoClipboardAsync(text, hash);
 
@@ -237,6 +243,43 @@ public sealed class SyncEngine : IDisposable
             }
         }
         return true;
+    }
+
+    public bool SaveAllowRemoteScreen(bool allowed)
+    {
+        bool prev = _screenHost.AllowRemoteScreen;
+        _screenHost.AllowRemoteScreen = allowed;
+        lock (_stateLock)
+        {
+            if (!SaveConfig())
+            {
+                _screenHost.AllowRemoteScreen = prev;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public bool TryResolveStreamEndpoint(string targetDeviceId, out string ip, out int streamPort)
+    {
+        if (targetDeviceId == DeviceId)
+        {
+            ip = "127.0.0.1";
+            streamPort = _screenHost.ActualPort;
+            return true;
+        }
+        lock (_stateLock)
+        {
+            if (_nearbyPeers.TryGetValue(targetDeviceId, out var peer) && !string.IsNullOrEmpty(peer.Ip))
+            {
+                ip = peer.Ip;
+                streamPort = peer.StreamPort > 0 ? peer.StreamPort : ScreenStreamProtocol.DefaultStreamPort;
+                return true;
+            }
+        }
+        ip = "";
+        streamPort = ScreenStreamProtocol.DefaultStreamPort;
+        return false;
     }
 
     public List<DeviceRecord> GetNearbyPeersSnapshot()
@@ -514,6 +557,7 @@ public sealed class SyncEngine : IDisposable
             Ip = _localIp,
             Subnet = _localSubnet,
             Port = _httpPort,
+            StreamPort = _screenHost.ActualPort,
             Ts = ProtocolJson.NowMillis(),
             Capabilities = new List<string>(LocalCapabilities),
             Player = playerSnap,
@@ -1277,6 +1321,7 @@ public sealed class SyncEngine : IDisposable
                     existing.LanName = pkt.LanName;
                     if (!string.IsNullOrEmpty(effIp)) existing.Ip = effIp;
                     existing.Port = effPort;
+                    if (pkt.StreamPort is > 0) existing.StreamPort = pkt.StreamPort.Value;
                     existing.Subnet = pkt.Subnet;
                     existing.LastSeen = now;
                     existing.LastPacketTs = pkt.Ts;
@@ -1301,6 +1346,7 @@ public sealed class SyncEngine : IDisposable
                         Ip = effIp,
                         Subnet = pkt.Subnet,
                         Port = effPort,
+                        StreamPort = pkt.StreamPort is > 0 ? pkt.StreamPort.Value : ScreenStreamProtocol.DefaultStreamPort,
                         LastSeen = now,
                         LastPacketTs = pkt.Ts,
                         ProtocolRev = pkt.ProtocolRev ?? 3,
@@ -1373,6 +1419,7 @@ public sealed class SyncEngine : IDisposable
     {
         _cts.Cancel();
         _heartbeatTimer?.Dispose();
+        _screenHost.Dispose();
         _tools.Dispose();
         _processes.Dispose();
         _displayPower.Dispose();

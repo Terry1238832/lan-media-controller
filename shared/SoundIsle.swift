@@ -515,7 +515,17 @@ private struct IsleSettings: View {
                     Toggle("登录时启动", isOn: Binding(get: { engine.autoStartEnabled }, set: { engine.setAutoStart($0) }))
                     Toggle("允许局域网设备远程睡眠/重启/关机", isOn: Binding(get: { engine.allowRemotePower }, set: { engine.setAllowRemotePower($0) }))
                     Toggle("允许局域网设备远程结束进程与启动应用", isOn: Binding(get: { engine.allowRemoteProcess }, set: { engine.setAllowRemoteProcess($0) }))
+                    Toggle("允许局域网设备远程观看屏幕与键鼠操控", isOn: Binding(get: { engine.allowRemoteScreen }, set: { engine.setAllowRemoteScreen($0) }))
                     Toggle("后台自动同步局域网剪贴板（防回环）", isOn: Binding(get: { engine.autoClipboardSync }, set: { engine.setAutoClipboardSync($0) }))
+                    HStack(spacing: 8) {
+                        Button(MacScreenStreamHost.hasScreenRecordingPermission() ? "屏幕录制 · 已授权" : "去授权屏幕录制") {
+                            MacScreenStreamHost.requestScreenRecordingPermission()
+                            MacScreenStreamHost.openPrivacySettings(pane: "screen")
+                        }
+                        Button(MacScreenStreamHost.hasAccessibilityPermission() ? "辅助功能 · 已授权" : "去授权键鼠控制") {
+                            MacScreenStreamHost.openPrivacySettings(pane: "accessibility")
+                        }
+                    }
                     #endif
                 }
                 Section("局域网 · \(engine.displayedLanName)") {

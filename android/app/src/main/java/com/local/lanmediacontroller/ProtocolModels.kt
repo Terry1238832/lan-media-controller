@@ -119,6 +119,7 @@ data class DeviceRecord(
     val ip: String,
     val subnet: String,
     val port: Int,
+    val streamPort: Int = 53319,
     val lastSeen: Long,
     val lastPacketTs: Long,
     val protocolRev: Int = 3,
@@ -492,6 +493,54 @@ data class ToolActionResult(
             savedPath = o.optString("savedPath", ""),
             sizeBytes = o.optLong("sizeBytes", 0L)
         )
+    }
+}
+
+data class ScreenDisplayDescriptor(
+    val index: Int = 0,
+    val name: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val isPrimary: Boolean = false
+) {
+    companion object {
+        fun fromJson(o: JSONObject) = ScreenDisplayDescriptor(
+            index = o.optInt("index", 0),
+            name = o.optString("name", ""),
+            width = o.optInt("width", 0),
+            height = o.optInt("height", 0),
+            isPrimary = o.optBoolean("isPrimary", false)
+        )
+    }
+}
+
+data class ScreenHostStatus(
+    val ok: Boolean = true,
+    val error: String = "",
+    val hostPlatform: String = "",
+    val codec: String = "jpeg",
+    val inputAllowed: Boolean = true,
+    val activeDisplayIndex: Int = 0,
+    val displays: List<ScreenDisplayDescriptor> = emptyList(),
+    val note: String = ""
+) {
+    companion object {
+        fun fromJson(o: JSONObject): ScreenHostStatus {
+            val list = ArrayList<ScreenDisplayDescriptor>()
+            o.optJSONArray("displays")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(ScreenDisplayDescriptor.fromJson(it)) }
+            }
+            return ScreenHostStatus(
+                ok = o.optBoolean("ok", true),
+                error = o.optString("error", ""),
+                hostPlatform = o.optString("hostPlatform", ""),
+                codec = o.optString("codec", "jpeg"),
+                inputAllowed = o.optBoolean("inputAllowed", true),
+                activeDisplayIndex = o.optInt("activeDisplayIndex", 0),
+                displays = list,
+                note = o.optString("note", "")
+            )
+        }
     }
 }
 

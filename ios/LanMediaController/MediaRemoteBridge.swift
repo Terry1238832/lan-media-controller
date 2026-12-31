@@ -74,6 +74,7 @@ struct IOSDeviceAnnouncement: Codable {
     var ip: String
     var subnet: String
     var port: Int
+    var streamPort: Int? = nil
     var ts: Int64
     var capabilities: [String]? = nil
     var player: IOSPlayerState
@@ -89,6 +90,7 @@ struct IOSDeviceRecord: Identifiable, Equatable {
     var ip: String
     var subnet: String
     var port: Int
+    var streamPort: Int = 53319
     var lastSeen: Int64
     var lastPacketTs: Int64
     var protocolRev: Int = 3
@@ -1322,6 +1324,11 @@ final class MediaRemoteBridge: ObservableObject {
         return res ?? ProcessSnapshot(ok: false, error: "进程操作发送失败", supported: false)
     }
 
+    func resolveStreamEndpoint(targetDeviceId: String) -> (ip: String, port: Int)? {
+        guard targetDeviceId != deviceId, let peer = peersById[targetDeviceId], !peer.ip.isEmpty else { return nil }
+        return (peer.ip, peer.streamPort > 0 ? peer.streamPort : Int(ScreenStreamConst.defaultStreamPort))
+    }
+
     func fetchToolsSnapshot(targetDeviceId: String) async -> ToolsSnapshot {
         if targetDeviceId == deviceId {
             return ToolsSnapshot(
@@ -1501,6 +1508,7 @@ final class MediaRemoteBridge: ObservableObject {
                 ip: effIP.isEmpty ? existing.ip : effIP,
                 subnet: pkt.subnet,
                 port: effPort,
+                streamPort: pkt.streamPort ?? existing.streamPort,
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
                 protocolRev: pkt.protocolRev ?? 3,
@@ -1521,6 +1529,7 @@ final class MediaRemoteBridge: ObservableObject {
                 ip: effIP,
                 subnet: pkt.subnet,
                 port: effPort,
+                streamPort: pkt.streamPort ?? Int(ScreenStreamConst.defaultStreamPort),
                 lastSeen: now,
                 lastPacketTs: pkt.ts,
                 protocolRev: pkt.protocolRev ?? 3,

@@ -366,6 +366,94 @@ internal static class Program
             try { if (Directory.Exists(tempRecvDir)) Directory.Delete(tempRecvDir, recursive: true); } catch { }
         }
 
+        // Phase 4 Remote Desktop binary protocol, dirty-frame throttling, input injection & 3.5s ACK circuit breaker tests
+        {
+            var mBytes = ScreenStreamProtocol.EncodeMousePayload(ScreenStreamProtocol.MouseWheel, 0.25, 0.75, wheelDelta: -3, wheelHDelta: 1, displayIndex: 2);
+            Check(ScreenStreamProtocol.TryDecodeMousePayload(mBytes, out var mt, out var mx, out var my, out var wd, out var whd, out var di)
+                && mt == ScreenStreamProtocol.MouseWheel && Math.Abs(mx - 0.25) < 0.001 && Math.Abs(my - 0.75) < 0.001 && wd == -3 && whd == 1 && di == 2,
+                "Binary mouse frame encodes and decodes normalized coordinates accurately");
+
+            var kBytes = ScreenStreamProtocol.EncodeKeyPayload(ScreenStreamProtocol.KeyTap, ScreenStreamProtocol.ModCtrl, ScreenStreamProtocol.KeyCopy);
+            Check(ScreenStreamProtocol.TryDecodeKeyPayload(kBytes, out var kt, out var km, out var kc)
+                && kt == ScreenStreamProtocol.KeyTap && km == ScreenStreamProtocol.ModCtrl && kc == ScreenStreamProtocol.KeyCopy,
+                "Binary key frame encodes and decodes modifiers and canonical key accurately");
+
+            var vBytes = ScreenStreamProtocol.EncodeVideoPayload(1280, 720, 1, 2, 24, new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 });
+            Check(ScreenStreamProtocol.TryDecodeVideoMeta(vBytes, out var vw, out var vh, out var vdi, out var vdc, out var vfps)
+                && vw == 1280 && vh == 720 && vdi == 1 && vdc == 2 && vfps == 24,
+                "Binary video frame header encodes and decodes metadata accurately");
+
+            // Full TCP loopback test with mock capturer & input callbacks
+            byte gotMouseType = 255;
+            ushort gotKey = 0;
+            string gotText = "";
+            ulong fakeHash = 11111UL;
+            var fakeJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9 };
+
+            using var screenHost = new WindowsScreenStreamHost(
+                captureOverride: (_, _, _) => (640, 360, fakeJpeg, fakeHash),
+                mouseOverride: (t, _, _, _) => gotMouseType = t,
+                keyOverride: (_, _, k) => gotKey = k,
+                textOverride: s => gotText = s,
+                ackTimeoutMs: 650);
+            screenHost.Start(53340);
+            Check(!screenHost.IsStreaming && screenHost.FramesSentTotal == 0, "Zero screen streaming before viewer connects");
+
+            // Verify AllowRemoteScreen=false denies viewer cleanly
+            screenHost.AllowRemoteScreen = false;
+            using (var deniedClient = new ScreenStreamClient())
+            {
+                ScreenHostStatus? deniedStatus = null;
+                var deniedEv = new ManualResetEventSlim(false);
+                deniedClient.StatusReceived += st => { deniedStatus = st; deniedEv.Set(); };
+                deniedClient.ConnectAsync("127.0.0.1", screenHost.ActualPort, new ScreenHelloConfig()).GetAwaiter().GetResult();
+                deniedEv.Wait(2000);
+                Check(deniedStatus != null && !deniedStatus.Ok && !screenHost.IsStreaming, "Deny remote screen stream when AllowRemoteScreen is off");
+            }
+
+            // Enable remote screen, verify frames, static dirty-frame suppression, and mouse/key/Unicode input
+            screenHost.AllowRemoteScreen = true;
+            using (var client = new ScreenStreamClient())
+            {
+                int receivedFrames = 0;
+                int gotW = 0, gotH = 0;
+                var frameEv = new ManualResetEventSlim(false);
+                client.FrameReceived += (_, w, h, _, _) => { gotW = w; gotH = h; Interlocked.Increment(ref receivedFrames); frameEv.Set(); };
+                bool connected = client.ConnectAsync("127.0.0.1", screenHost.ActualPort, new ScreenHelloConfig { MaxWidth = 960, MaxFps = 20 }).GetAwaiter().GetResult();
+                Check(connected && frameEv.Wait(2500) && receivedFrames >= 1 && gotW == 640 && gotH == 360,
+                    "Loopback TCP remote desktop stream connects and delivers video frames");
+
+                // Keep static hash unchanged -> dirty-frame throttle must skip redundant encodes
+                Thread.Sleep(260);
+                Check(screenHost.FramesSkippedStatic > 0, "Damage-driven throttle skips encoding static unchanged frames");
+
+                client.SendMouseAsync(ScreenStreamProtocol.MouseLeftDown, 0.5, 0.5).GetAwaiter().GetResult();
+                client.SendKeyAsync(ScreenStreamProtocol.KeyTap, 0, ScreenStreamProtocol.KeyCopy).GetAwaiter().GetResult();
+                client.SendTextAsync("声屿5.0").GetAwaiter().GetResult();
+                for (int i = 0; i < 20 && (gotMouseType == 255 || gotKey == 0 || gotText != "声屿5.0"); i++) Thread.Sleep(30);
+                Check(gotMouseType == ScreenStreamProtocol.MouseLeftDown && gotKey == ScreenStreamProtocol.KeyCopy && gotText == "声屿5.0",
+                    "Remote desktop forwards mouse, semantic shortcut key, and Unicode Chinese text cleanly");
+
+                client.Disconnect(silent: true);
+                for (int i = 0; i < 30 && screenHost.IsStreaming; i++) Thread.Sleep(40);
+                Check(!screenHost.IsStreaming, "Disconnecting viewer tears down capture host cleanly");
+            }
+
+            // Verify ACK circuit breaker kills stalled connection automatically
+            using (var rawTcp = new System.Net.Sockets.TcpClient())
+            {
+                rawTcp.Connect("127.0.0.1", screenHost.ActualPort);
+                var helloBytes = ScreenStreamProtocol.EncodeFrame(ScreenStreamProtocol.TypeHelloConfig, 0, 1,
+                    ScreenStreamProtocol.EncodeJson(new ScreenHelloConfig { MaxWidth = 960, MaxFps = 15 }));
+                rawTcp.GetStream().Write(helloBytes, 0, helloBytes.Length);
+                for (int i = 0; i < 25 && !screenHost.IsStreaming; i++) Thread.Sleep(30);
+                Check(screenHost.IsStreaming, "Raw client activates streaming session");
+                // Send zero KeepAlive ACKs -> host 650ms circuit breaker must tear down session automatically!
+                for (int i = 0; i < 40 && screenHost.IsStreaming; i++) Thread.Sleep(50);
+                Check(!screenHost.IsStreaming, "ACK circuit breaker automatically terminates stalled stream without KeepAlive");
+            }
+        }
+
         window.OpenControlHubFor("pc");
         Check(window.HubHost.Visibility == Visibility.Visible, "Open Control Hub overlay cleanly");
         Render(window, 1060, 686, output, "control-hub");
@@ -373,6 +461,8 @@ internal static class Program
         Render(window, 1060, 686, output, "control-hub-processes");
         window.OpenControlHubFor("pc", "tools");
         Render(window, 1060, 686, output, "control-hub-tools");
+        window.OpenControlHubFor("pc", "screen");
+        Render(window, 1060, 686, output, "control-hub-screen");
         window.Close();
     }
 
